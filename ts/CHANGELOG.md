@@ -29,6 +29,9 @@ is the master table.
   `nonceLen`, and `AuthError` / `NonceLengthError` classes. XChaCha20-Poly1305 is
   verified against the draft AEAD vector; ChaCha8/12-Poly1305 are nonstandard (no
   official vectors). `--variant` added to the `foxtrot` CLI.
+- Known-answer tests for ChaCha8/12 (cipher block and AEAD) asserting the Rust
+  reference's canonical bytes, so cross-port agreement for the variants without official
+  vectors is checked by `npm test` rather than by hand.
 
 ### Changed
 

@@ -108,9 +108,11 @@ all four:
   the IETF draft vector (`draft-irtf-cfrg-xchacha`).
 - **chacha12 / chacha8** — the same construction over reduced-round ChaCha (12 or
   8 rounds). Faster, but with a smaller security margin. These are nonstandard and
-  have no official test vectors, so they are validated here only by round-trip and
-  by cross-port byte-for-byte agreement, a weaker bar than the standard variants.
-  Prefer chacha20 or xchacha20 unless you specifically need the speed.
+  have no official test vectors: the Rust reference defines their canonical bytes,
+  and all three ports assert those same bytes as known-answer unit tests, so
+  cross-port agreement is checked on every test run. That is still a weaker bar than
+  the standard variants (nothing external validates the bytes), so prefer chacha20 or
+  xchacha20 unless you specifically need the speed.
 
 ## Versioning and changelogs
 

@@ -42,6 +42,8 @@ and in every port's changelog. Add the bullet under Added / Changed / Fixed / Re
   and the framing are unchanged, and all four variants stay byte-identical across the
   three ports (verified by cross-decrypt). `chacha20` is pinned to the RFC 8439 vector
   and `xchacha20`/HChaCha20 to the `draft-irtf-cfrg-xchacha-03` vectors; `chacha8`/
-  `chacha12` are nonstandard with no official vectors (validated only by round-trip and
-  cross-port agreement). The `foxtrot` CLI gains `--variant`. Per-port API details are
-  in each port's changelog.
+  `chacha12` are nonstandard with no official vectors, so the Rust reference defines
+  their canonical bytes (`cargo run --example genkat`) and every port asserts those same
+  bytes as known-answer unit tests, making cross-port agreement a committed test rather
+  than a manual check. The `foxtrot` CLI gains `--variant`. Per-port API details are in
+  each port's changelog.

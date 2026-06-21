@@ -27,6 +27,9 @@ Go-specific details. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
   and `NewVariant` for a `cipher.AEAD` over any variant. XChaCha20-Poly1305 is verified
   against the draft AEAD vector; ChaCha8/12-Poly1305 are nonstandard (no official
   vectors). `--variant` added to the `foxtrot` CLI.
+- Known-answer tests for ChaCha8/12 (cipher block and AEAD) asserting the Rust
+  reference's canonical bytes, so cross-port agreement for the variants without official
+  vectors is checked by `go test` rather than by hand.
 
 ### Changed
 

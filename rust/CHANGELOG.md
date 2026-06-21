@@ -34,6 +34,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `chacha20poly1305::Error` (`Auth`, `BadNonceLength`). XChaCha20-Poly1305 is verified
   against the draft AEAD vector; ChaCha8/12-Poly1305 are nonstandard (no official
   vectors). The bench gains `chacha8`/`chacha12` keystream and an `xchacha20` seal.
+- Known-answer tests for ChaCha8/12 (cipher block and AEAD) pinned to the reference's
+  canonical bytes, plus an `examples/genkat.rs` generator that produces them. The Go
+  and TypeScript ports assert the same bytes, so this is the committed cross-port
+  agreement check for the variants that have no official vectors.
 
 ### Changed
 
