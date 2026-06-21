@@ -36,3 +36,12 @@ and in every port's changelog. Add the bullet under Added / Changed / Fixed / Re
   (`--verify`). The tag output matches the RFC 8439 vector across all three ports.
   Poly1305 is a one-time MAC, not a hash function, so this is deliberately not framed
   as a hashing tool. Per-port details are in each port's changelog.
+- **ChaCha-Poly1305 variant family**, in all three ports: ChaCha8/12/20-Poly1305 and
+  XChaCha20-Poly1305 (24-byte nonce, via HChaCha20). The AEAD is now selected by a
+  variant; the variant only changes how the ChaCha keystream is produced, so Poly1305
+  and the framing are unchanged, and all four variants stay byte-identical across the
+  three ports (verified by cross-decrypt). `chacha20` is pinned to the RFC 8439 vector
+  and `xchacha20`/HChaCha20 to the `draft-irtf-cfrg-xchacha-03` vectors; `chacha8`/
+  `chacha12` are nonstandard with no official vectors (validated only by round-trip and
+  cross-port agreement). The `foxtrot` CLI gains `--variant`. Per-port API details are
+  in each port's changelog.

@@ -12,14 +12,15 @@
 //! # Example
 //!
 //! ```
-//! use foxtrot::chacha20poly1305::{seal, open};
+//! use foxtrot::chacha20poly1305::{seal, open, Variant};
 //!
 //! let key = [0u8; 32];
-//! let nonce = [0u8; 12];
+//! let nonce = [0u8; 12]; // 24 bytes for Variant::XChaCha20Poly1305
 //! let aad = b"header";
+//! let v = Variant::ChaCha20Poly1305;
 //!
-//! let (ciphertext, tag) = seal(&key, &nonce, aad, b"secret message");
-//! let plaintext = open(&key, &nonce, aad, &ciphertext, &tag).unwrap();
+//! let (ciphertext, tag) = seal(v, &key, &nonce, aad, b"secret message").unwrap();
+//! let plaintext = open(v, &key, &nonce, aad, &ciphertext, &tag).unwrap();
 //! assert_eq!(&plaintext[..], b"secret message");
 //! ```
 

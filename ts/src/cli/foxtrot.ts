@@ -1,45 +1,58 @@
-// foxtrot CLI: ChaCha20-Poly1305 (RFC 8439) authenticated encryption over files
-// or stdio. Node only (uses node:fs); no third-party runtime dependencies.
+// foxtrot CLI: ChaCha-Poly1305 authenticated encryption over files or stdio.
+// Supports the ChaCha8/12/20-Poly1305 and XChaCha20-Poly1305 variants via
+// --variant. Node only (uses node:fs); no third-party runtime dependencies.
 //
 // The on-disk layout is the standard combined-AEAD framing: encrypt writes the
 // ciphertext followed by the 16-byte tag, and decrypt expects the same. The Rust
-// and Go foxtrot CLIs use the identical layout, so their outputs decrypt across
-// all three.
+// and Go foxtrot CLIs use the identical layout and variants, so their outputs
+// decrypt across all three.
 
 import { readFileSync, writeFileSync } from "node:fs";
-import { seal, open, TAG_LEN } from "../chacha20poly1305";
+import {
+  seal,
+  open,
+  nonceLen,
+  AuthError,
+  NonceLengthError,
+  TAG_LEN,
+  type Variant,
+} from "../chacha20poly1305";
 import { hexToBytes } from "../bytes";
 
 const VERSION = "0.1.0";
+const VARIANTS: Variant[] = ["chacha8", "chacha12", "chacha20", "xchacha20"];
 
-const USAGE = `foxtrot - ChaCha20-Poly1305 (RFC 8439) authenticated encryption
+const USAGE = `foxtrot - ChaCha-Poly1305 authenticated encryption (RFC 8439 + variants)
 
 USAGE:
-    foxtrot <encrypt|decrypt> --key <hex> --nonce <hex> [--aad <hex>] [--in <path>] [--out <path>]
+    foxtrot <encrypt|decrypt> --key <hex> --nonce <hex> [--variant <name>] [--aad <hex>] [--in <path>] [--out <path>]
 
 ARGS:
     encrypt    input is plaintext; output is ciphertext followed by the 16-byte tag
     decrypt    input is ciphertext followed by the 16-byte tag; output is plaintext
 
 OPTIONS:
-    --key <hex>      32-byte key, hex-encoded (64 hex chars)   [required]
-    --nonce <hex>    12-byte nonce, hex-encoded (24 hex chars) [required]
-    --aad <hex>      associated data, hex-encoded              [default: empty]
-    --in <path>      input file                                [default: stdin]
-    --out <path>     output file                               [default: stdout]
-    -h, --help       print this help and exit
-    --version        print the version and exit
+    --key <hex>       32-byte key, hex-encoded (64 hex chars)         [required]
+    --nonce <hex>     nonce, hex-encoded; 12 bytes (24 hex chars), or
+                      24 bytes (48 hex chars) for xchacha20           [required]
+    --variant <name>  chacha8 | chacha12 | chacha20 | xchacha20       [default: chacha20]
+    --aad <hex>       associated data, hex-encoded                    [default: empty]
+    --in <path>       input file                                      [default: stdin]
+    --out <path>      output file                                     [default: stdout]
+    -h, --help        print this help and exit
+    --version         print the version and exit
+
+VARIANTS:
+    chacha20    the standard ChaCha20-Poly1305 (RFC 8439)
+    xchacha20   24-byte nonce (safe to pick at random); standard, draft-verified
+    chacha12    reduced-round speed variant; nonstandard, no official vectors
+    chacha8     reduced-round speed variant; nonstandard, no official vectors
 
 A key and nonce must never be reused together for two different messages.`;
 
 function fail(msg: string): never {
   process.stderr.write(`foxtrot: ${msg}\n`);
   process.exit(1);
-}
-
-function fixed(bytes: Uint8Array, len: number, what: string): Uint8Array {
-  if (bytes.length !== len) fail(`${what} must be ${len} bytes, got ${bytes.length}`);
-  return bytes;
 }
 
 function main(argv: string[]): void {
@@ -60,6 +73,7 @@ function main(argv: string[]): void {
   let keyHex: string | undefined;
   let nonceHex: string | undefined;
   let aadHex: string | undefined;
+  let variant: Variant = "chacha20";
   let inPath: string | undefined;
   let outPath: string | undefined;
 
@@ -74,6 +88,14 @@ function main(argv: string[]): void {
       case "--key": keyHex = val(); break;
       case "--nonce": nonceHex = val(); break;
       case "--aad": aadHex = val(); break;
+      case "--variant": {
+        const v = val();
+        if (!VARIANTS.includes(v as Variant)) {
+          fail(`unknown variant '${v}' (chacha8|chacha12|chacha20|xchacha20)`);
+        }
+        variant = v as Variant;
+        break;
+      }
       case "--in": inPath = val(); break;
       case "--out": outPath = val(); break;
       default: fail(`unknown option '${flag}'\n\n${USAGE}`);
@@ -82,28 +104,34 @@ function main(argv: string[]): void {
 
   if (keyHex === undefined) fail("--key is required");
   if (nonceHex === undefined) fail("--nonce is required");
-  const key = fixed(hexToBytes(keyHex), 32, "key");
-  const nonce = fixed(hexToBytes(nonceHex), 12, "nonce");
+  const key = hexToBytes(keyHex);
+  if (key.length !== 32) fail(`key must be 32 bytes, got ${key.length}`);
+  const nonce = hexToBytes(nonceHex);
   const aad = aadHex === undefined ? new Uint8Array(0) : hexToBytes(aadHex);
 
   // fd 0 is stdin; readFileSync on it returns all of stdin as a Buffer.
   const input = new Uint8Array(inPath === undefined ? readFileSync(0) : readFileSync(inPath));
 
   let output: Uint8Array;
-  if (encrypting) {
-    const [ct, tag] = seal(key, nonce, aad, input);
-    output = new Uint8Array(ct.length + tag.length);
-    output.set(ct, 0);
-    output.set(tag, ct.length);
-  } else {
-    if (input.length < TAG_LEN) fail("input is too short to contain a tag");
-    const ct = input.subarray(0, input.length - TAG_LEN);
-    const tag = input.subarray(input.length - TAG_LEN);
-    try {
-      output = open(key, nonce, aad, ct, tag);
-    } catch {
-      fail("authentication failed");
+  try {
+    if (encrypting) {
+      const [ct, tag] = seal(variant, key, nonce, aad, input);
+      output = new Uint8Array(ct.length + tag.length);
+      output.set(ct, 0);
+      output.set(tag, ct.length);
+    } else {
+      if (input.length < TAG_LEN) fail("input is too short to contain a tag");
+      const ct = input.subarray(0, input.length - TAG_LEN);
+      const tag = input.subarray(input.length - TAG_LEN);
+      output = open(variant, key, nonce, aad, ct, tag);
     }
+  } catch (e) {
+    if (e instanceof NonceLengthError) {
+      const n = nonceLen(variant);
+      fail(`--nonce must be ${n} bytes (${n * 2} hex chars) for this variant`);
+    }
+    if (e instanceof AuthError) fail("authentication failed");
+    throw e;
   }
 
   if (outPath === undefined) process.stdout.write(output);

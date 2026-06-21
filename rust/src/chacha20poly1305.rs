@@ -1,29 +1,104 @@
-//! ChaCha20-Poly1305 AEAD (RFC 8439, section 2.8), built from the from-scratch
-//! `chacha` and `poly1305` modules and verified against the RFC's test vector.
+//! ChaCha-Poly1305 AEAD family (RFC 8439 section 2.8, plus the reduced-round and
+//! XChaCha20 variants), built from the from-scratch `chacha` and `poly1305`
+//! modules.
 //!
-//! This is the integrated style: the cipher mints a fresh one-time Poly1305 key
-//! per message (from keystream block 0), encrypts the data from block 1 on, and
-//! authenticates the associated data and ciphertext together.
+//! All variants share one construction: the cipher mints a fresh one-time
+//! Poly1305 key per message (from keystream block 0), encrypts the data from
+//! block 1 on, and authenticates the associated data and ciphertext together. The
+//! [`Variant`] only changes how the keystream is produced:
 //!
-//! The `*_in_place` functions are allocation-free: they transform the caller's
-//! buffer and feed Poly1305 incrementally, so the AEAD works without a heap. The
+//! - [`Variant::ChaCha20Poly1305`] - the standard (RFC 8439), verified against the
+//!   RFC's test vector.
+//! - [`Variant::ChaCha12Poly1305`] / [`Variant::ChaCha8Poly1305`] - the same
+//!   construction over reduced-round ChaCha. Smaller security margin, nonstandard,
+//!   no official test vectors (validated here only by round-trip and cross-port
+//!   agreement).
+//! - [`Variant::XChaCha20Poly1305`] - a 24-byte nonce. An HChaCha20 step folds the
+//!   key and the first 16 nonce bytes into a subkey; the rest is identical
+//!   ChaCha20-Poly1305 on that subkey and a 12-byte nonce of
+//!   `0x00000000 || nonce[16..24]`. Verified against the IETF draft vector. The
+//!   long nonce is safe to choose at random.
+//!
+//! Poly1305 itself is unaffected by the variant: its one-time key still comes from
+//! keystream block 0 and the tag is computed identically. The `*_in_place`
+//! functions are allocation-free (HChaCha20's subkey lives on the stack); the
 //! `Vec`-returning [`seal`] / [`open`] are thin `alloc`-gated wrappers.
 
 #[cfg(feature = "alloc")]
-use alloc::{string::String, vec::Vec};
+use alloc::vec::Vec;
 
-use crate::{chacha, poly1305};
+use crate::chacha::{self, Rounds};
+use crate::poly1305;
 
 /// Length of the authentication tag.
 pub const TAG_LEN: usize = 16;
 
-/// Returned by [`open_in_place`] when authentication fails. Allocation-free.
+/// Which member of the ChaCha-Poly1305 family to use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AuthError;
+pub enum Variant {
+    /// ChaCha8-Poly1305 (12-byte nonce). Reduced margin, nonstandard.
+    ChaCha8Poly1305,
+    /// ChaCha12-Poly1305 (12-byte nonce). Reduced margin, nonstandard.
+    ChaCha12Poly1305,
+    /// ChaCha20-Poly1305 (12-byte nonce). The standard, RFC 8439.
+    ChaCha20Poly1305,
+    /// XChaCha20-Poly1305 (24-byte nonce). Extended nonce via HChaCha20.
+    XChaCha20Poly1305,
+}
+
+impl Variant {
+    /// The nonce length this variant expects, in bytes (12, or 24 for XChaCha20).
+    pub const fn nonce_len(self) -> usize {
+        match self {
+            Variant::XChaCha20Poly1305 => 24,
+            _ => 12,
+        }
+    }
+
+    /// The round count of the inner ChaCha. XChaCha20 uses 20-round ChaCha.
+    const fn rounds(self) -> Rounds {
+        match self {
+            Variant::ChaCha8Poly1305 => Rounds::Eight,
+            Variant::ChaCha12Poly1305 => Rounds::Twelve,
+            Variant::ChaCha20Poly1305 | Variant::XChaCha20Poly1305 => Rounds::Twenty,
+        }
+    }
+}
+
+/// AEAD failure. Allocation-free.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    /// Authentication failed: wrong key, nonce, or AAD, or the data was tampered.
+    Auth,
+    /// The nonce length does not match the variant (12 bytes, or 24 for XChaCha20).
+    BadNonceLength,
+}
+
+/// Resolve a variant and caller nonce into the inner `(key, 12-byte nonce,
+/// rounds)` actually fed to ChaCha. For XChaCha20 this runs the HChaCha20 subkey
+/// derivation. Returns `None` if the nonce length is wrong for the variant.
+fn resolve(variant: Variant, key: &[u8; 32], nonce: &[u8]) -> Option<([u8; 32], [u8; 12], Rounds)> {
+    if nonce.len() != variant.nonce_len() {
+        return None;
+    }
+    match variant {
+        Variant::XChaCha20Poly1305 => {
+            let n16: &[u8; 16] = nonce[0..16].try_into().expect("checked: nonce is 24 bytes");
+            let subkey = chacha::hchacha20(key, n16);
+            let mut inner = [0u8; 12];
+            inner[4..12].copy_from_slice(&nonce[16..24]);
+            Some((subkey, inner, Rounds::Twenty))
+        }
+        other => {
+            let inner: [u8; 12] = nonce.try_into().expect("checked: nonce is 12 bytes");
+            Some((*key, inner, other.rounds()))
+        }
+    }
+}
 
 /// Derive the one-time Poly1305 key for this message (keystream block 0).
-fn poly_key(key: &[u8; 32], nonce: &[u8; 12]) -> [u8; 32] {
-    chacha::block(key, 0, nonce)[..32]
+fn poly_key(key: &[u8; 32], nonce: &[u8; 12], rounds: Rounds) -> [u8; 32] {
+    chacha::block(key, 0, nonce, rounds)[..32]
         .try_into()
         .expect("invariant: a chacha block is 64 bytes, so [..32] is exactly 32")
 }
@@ -56,34 +131,39 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// Encrypt and authenticate in place: `buf` holds the plaintext on entry and the
-/// ciphertext on return; the 16-byte tag is returned. Allocation-free.
+/// ciphertext on return; the 16-byte tag is returned. Allocation-free. Errors
+/// only if the nonce length is wrong for the variant.
 pub fn seal_in_place(
+    variant: Variant,
     key: &[u8; 32],
-    nonce: &[u8; 12],
+    nonce: &[u8],
     aad: &[u8],
     buf: &mut [u8],
-) -> [u8; TAG_LEN] {
-    let otk = poly_key(key, nonce);
-    chacha::apply(key, 1, nonce, buf);
-    compute_tag(&otk, aad, buf)
+) -> Result<[u8; TAG_LEN], Error> {
+    let (k, n, rounds) = resolve(variant, key, nonce).ok_or(Error::BadNonceLength)?;
+    let otk = poly_key(&k, &n, rounds);
+    chacha::apply(&k, 1, &n, rounds, buf);
+    Ok(compute_tag(&otk, aad, buf))
 }
 
 /// Verify and decrypt in place: `buf` holds the ciphertext on entry and, on
-/// success, the plaintext on return. Returns [`AuthError`] (and leaves `buf`
+/// success, the plaintext on return. Returns [`Error::Auth`] (and leaves `buf`
 /// unchanged) if the tag does not match. Allocation-free.
 pub fn open_in_place(
+    variant: Variant,
     key: &[u8; 32],
-    nonce: &[u8; 12],
+    nonce: &[u8],
     aad: &[u8],
     buf: &mut [u8],
     tag: &[u8],
-) -> Result<(), AuthError> {
-    let otk = poly_key(key, nonce);
+) -> Result<(), Error> {
+    let (k, n, rounds) = resolve(variant, key, nonce).ok_or(Error::BadNonceLength)?;
+    let otk = poly_key(&k, &n, rounds);
     let expected = compute_tag(&otk, aad, buf);
     if !ct_eq(&expected, tag) {
-        return Err(AuthError);
+        return Err(Error::Auth);
     }
-    chacha::apply(key, 1, nonce, buf);
+    chacha::apply(&k, 1, &n, rounds, buf);
     Ok(())
 }
 
@@ -92,14 +172,15 @@ pub fn open_in_place(
 /// `alloc` feature).
 #[cfg(feature = "alloc")]
 pub fn seal(
+    variant: Variant,
     key: &[u8; 32],
-    nonce: &[u8; 12],
+    nonce: &[u8],
     aad: &[u8],
     plaintext: &[u8],
-) -> (Vec<u8>, [u8; TAG_LEN]) {
+) -> Result<(Vec<u8>, [u8; TAG_LEN]), Error> {
     let mut buf = plaintext.to_vec();
-    let tag = seal_in_place(key, nonce, aad, &mut buf);
-    (buf, tag)
+    let tag = seal_in_place(variant, key, nonce, aad, &mut buf)?;
+    Ok((buf, tag))
 }
 
 /// Verify and decrypt. Returns the plaintext, or an error if the tag does not
@@ -107,15 +188,15 @@ pub fn seal(
 /// [`open_in_place`] (requires the `alloc` feature).
 #[cfg(feature = "alloc")]
 pub fn open(
+    variant: Variant,
     key: &[u8; 32],
-    nonce: &[u8; 12],
+    nonce: &[u8],
     aad: &[u8],
     ciphertext: &[u8],
     tag: &[u8],
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, Error> {
     let mut buf = ciphertext.to_vec();
-    open_in_place(key, nonce, aad, &mut buf, tag)
-        .map_err(|_| String::from("ChaCha20-Poly1305 authentication failed"))?;
+    open_in_place(variant, key, nonce, aad, &mut buf, tag)?;
     Ok(buf)
 }
 

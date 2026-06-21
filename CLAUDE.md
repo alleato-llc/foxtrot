@@ -1,11 +1,11 @@
 # CLAUDE.md
 
-This is the foxtrot repo: a from-scratch ChaCha20-Poly1305 AEAD (RFC 8439), with
-its ChaCha20 stream cipher and Poly1305 one-time MAC, implemented in three
-languages that are byte-for-byte cross-compatible. It began as the
-ChaCha20-Poly1305 modules of the [dorado](https://github.com/alleato-llc/dorado)
-project and was extracted into its own repository; dorado stays Threefish-based and
-no longer ships these primitives.
+This is the foxtrot repo: a from-scratch ChaCha-Poly1305 AEAD family, with its
+ChaCha stream cipher (8/12/20 rounds, plus HChaCha20 for XChaCha20) and Poly1305
+one-time MAC, implemented in three languages that are byte-for-byte
+cross-compatible. It began as the ChaCha20-Poly1305 modules of the
+[dorado](https://github.com/alleato-llc/dorado) project and was extracted into its
+own repository; dorado stays Threefish-based and no longer ships these primitives.
 
 - `rust/` — the reference implementation: a single crate (`foxtrot`) that is
   `no_std` with an optional `alloc` feature, plus the `foxtrot` CLI binary (gated on
@@ -27,28 +27,57 @@ output that decrypts across all three.
 
 ## What it is
 
-ChaCha20-Poly1305 here is the integrated RFC style: the cipher mints a fresh
-one-time Poly1305 key per message from keystream block 0, encrypts the data from
-block 1 on, and authenticates the associated data and ciphertext together
+The AEAD is the integrated RFC style: the cipher mints a fresh one-time Poly1305
+key per message from keystream block 0, encrypts the data from block 1 on, and
+authenticates the associated data and ciphertext together
 (`aad || pad16 || ciphertext || pad16 || len(aad) || len(ciphertext)`). Tag
 comparison is constant-time.
 
-> Educational and unaudited. Verified against the RFC test vectors, but not audited.
-> For production use, prefer an audited library.
+> Educational and unaudited. Verified against published test vectors, but not
+> audited. For production use, prefer an audited library.
 
 Poly1305 is a one-time MAC: each key must authenticate exactly one message. The AEAD
 handles this by deriving a fresh key per message; if you use the `poly1305` module
 directly, that invariant is yours to keep.
 
+### Variants
+
+The AEAD is selected by a `Variant` (a `Variant` enum in Rust/Go, a string union in
+TS): `ChaCha8Poly1305`, `ChaCha12Poly1305`, `ChaCha20Poly1305`, `XChaCha20Poly1305`.
+The variant is the first argument to `seal`/`open`/`seal_in_place`/`open_in_place`,
+and it ONLY changes how the ChaCha keystream is produced - Poly1305, `compute_tag`,
+and the framing are identical for all four. The two cipher touch-points are the
+one-time-key derivation (keystream block 0) and the encryption (from block 1); the
+variant just picks the round count there, and for XChaCha20 first folds the key +
+first 16 nonce bytes into a subkey via `hchacha20` and uses a 12-byte inner nonce of
+`0x00000000 || nonce[16..24]`. Nonce length is 12 bytes, or 24 for XChaCha20
+(`Variant::nonce_len`); a wrong length is a typed error, not a panic.
+
+Validation status, which matters when touching this code:
+
+- **chacha20** is pinned to the RFC 8439 §2.8.2 vector.
+- **xchacha20** is pinned to the `draft-irtf-cfrg-xchacha-03` AEAD vector, and
+  `hchacha20` to that draft's §2.2.1 subkey vector.
+- **chacha8 / chacha12** have NO official vectors. They are checked only by
+  round-trip and cross-port byte-for-byte agreement. Do not present them as
+  standard, and do not make a reduced-round variant the default.
+
+HChaCha20 is always 20 rounds (the "20" in the name); do not parameterize its round
+count. The four variants and the output framing must stay byte-identical across the
+three ports - this is verified by cross-decrypting each port's output.
+
 ## The CLIs
 
 Every port ships two binaries with the same surface across languages.
 
-`foxtrot` is the ChaCha20-Poly1305 AEAD tool:
+`foxtrot` is the ChaCha-Poly1305 AEAD tool:
 
 ```
-foxtrot <encrypt|decrypt> --key <hex> --nonce <hex> [--aad <hex>] [--in <path>] [--out <path>]
+foxtrot <encrypt|decrypt> --key <hex> --nonce <hex> [--variant <name>] [--aad <hex>] [--in <path>] [--out <path>]
 ```
+
+`--variant` is `chacha8|chacha12|chacha20|xchacha20` (default `chacha20`); the
+nonce is 12 bytes, or 24 for `xchacha20`.
 
 `--key` is 32 bytes (64 hex chars), `--nonce` is 12 bytes (24 hex chars), `--aad` is
 optional, and `--in`/`--out` default to stdin/stdout. The **output framing is a

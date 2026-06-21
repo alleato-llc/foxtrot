@@ -1,37 +1,46 @@
-//! foxtrot CLI: ChaCha20-Poly1305 (RFC 8439) authenticated encryption over files
-//! or stdio. Dependency-free; argument parsing and hex are done by hand.
+//! foxtrot CLI: ChaCha-Poly1305 authenticated encryption over files or stdio.
+//! Supports the ChaCha8/12/20-Poly1305 and XChaCha20-Poly1305 variants via
+//! `--variant`. Dependency-free; argument parsing and hex are done by hand.
 //!
 //! The on-disk layout is the standard combined-AEAD framing: `encrypt` writes the
 //! ciphertext followed by the 16-byte tag, and `decrypt` expects the same. The Go
-//! and TypeScript foxtrot CLIs use the identical layout, so their outputs decrypt
-//! across all three.
+//! and TypeScript foxtrot CLIs use the identical layout and variants, so their
+//! outputs decrypt across all three.
 
 use std::fs;
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
 
-use foxtrot::chacha20poly1305::{open, seal, TAG_LEN};
+use foxtrot::chacha20poly1305::{open, seal, Error, Variant, TAG_LEN};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const USAGE: &str = "\
-foxtrot - ChaCha20-Poly1305 (RFC 8439) authenticated encryption
+foxtrot - ChaCha-Poly1305 authenticated encryption (RFC 8439 + variants)
 
 USAGE:
-    foxtrot <encrypt|decrypt> --key <hex> --nonce <hex> [--aad <hex>] [--in <path>] [--out <path>]
+    foxtrot <encrypt|decrypt> --key <hex> --nonce <hex> [--variant <name>] [--aad <hex>] [--in <path>] [--out <path>]
 
 ARGS:
     encrypt    input is plaintext; output is ciphertext followed by the 16-byte tag
     decrypt    input is ciphertext followed by the 16-byte tag; output is plaintext
 
 OPTIONS:
-    --key <hex>      32-byte key, hex-encoded (64 hex chars)   [required]
-    --nonce <hex>    12-byte nonce, hex-encoded (24 hex chars) [required]
-    --aad <hex>      associated data, hex-encoded              [default: empty]
-    --in <path>      input file                                [default: stdin]
-    --out <path>     output file                               [default: stdout]
-    -h, --help       print this help and exit
-    --version        print the version and exit
+    --key <hex>       32-byte key, hex-encoded (64 hex chars)         [required]
+    --nonce <hex>     nonce, hex-encoded; 12 bytes (24 hex chars), or
+                      24 bytes (48 hex chars) for xchacha20           [required]
+    --variant <name>  chacha8 | chacha12 | chacha20 | xchacha20       [default: chacha20]
+    --aad <hex>       associated data, hex-encoded                    [default: empty]
+    --in <path>       input file                                      [default: stdin]
+    --out <path>      output file                                     [default: stdout]
+    -h, --help        print this help and exit
+    --version         print the version and exit
+
+VARIANTS:
+    chacha20    the standard ChaCha20-Poly1305 (RFC 8439)
+    xchacha20   24-byte nonce (safe to pick at random); standard, draft-verified
+    chacha12    reduced-round speed variant; nonstandard, no official vectors
+    chacha8     reduced-round speed variant; nonstandard, no official vectors
 
 A key and nonce must never be reused together for two different messages.";
 
@@ -48,7 +57,6 @@ fn main() -> ExitCode {
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
-    // Help / version come before the subcommand requirement.
     if args.iter().any(|a| a == "-h" || a == "--help") {
         println!("{USAGE}");
         return Ok(());
@@ -65,7 +73,7 @@ fn run() -> Result<(), String> {
         other => return Err(format!("unknown command '{other}'\n\n{USAGE}")),
     };
 
-    let (mut key_hex, mut nonce_hex, mut aad_hex) = (None, None, None);
+    let (mut key_hex, mut nonce_hex, mut aad_hex, mut variant_str) = (None, None, None, None);
     let (mut in_path, mut out_path) = (None, None);
     let mut i = 1;
     while i < args.len() {
@@ -80,6 +88,7 @@ fn run() -> Result<(), String> {
             "--key" => key_hex = Some(value()?),
             "--nonce" => nonce_hex = Some(value()?),
             "--aad" => aad_hex = Some(value()?),
+            "--variant" => variant_str = Some(value()?),
             "--in" => in_path = Some(value()?),
             "--out" => out_path = Some(value()?),
             other => return Err(format!("unknown option '{other}'\n\n{USAGE}")),
@@ -87,8 +96,9 @@ fn run() -> Result<(), String> {
         i += 1;
     }
 
+    let variant = parse_variant(variant_str.as_deref())?;
     let key = fixed::<32>(&unhex(&key_hex.ok_or("--key is required")?)?, "key")?;
-    let nonce = fixed::<12>(&unhex(&nonce_hex.ok_or("--nonce is required")?)?, "nonce")?;
+    let nonce = unhex(&nonce_hex.ok_or("--nonce is required")?)?;
     let aad = match aad_hex {
         Some(h) => unhex(&h)?,
         None => Vec::new(),
@@ -97,7 +107,7 @@ fn run() -> Result<(), String> {
     let input = read_input(in_path.as_deref())?;
 
     let output = if encrypting {
-        let (mut ct, tag) = seal(&key, &nonce, &aad, &input);
+        let (mut ct, tag) = seal(variant, &key, &nonce, &aad, &input).map_err(|e| aead_err(e, variant))?;
         ct.extend_from_slice(&tag);
         ct
     } else {
@@ -105,10 +115,32 @@ fn run() -> Result<(), String> {
             return Err("input is too short to contain a tag".into());
         }
         let (ct, tag) = input.split_at(input.len() - TAG_LEN);
-        open(&key, &nonce, &aad, ct, tag).map_err(|_| "authentication failed".to_string())?
+        open(variant, &key, &nonce, &aad, ct, tag).map_err(|e| aead_err(e, variant))?
     };
 
     write_output(out_path.as_deref(), &output)
+}
+
+fn parse_variant(name: Option<&str>) -> Result<Variant, String> {
+    match name {
+        None | Some("chacha20") => Ok(Variant::ChaCha20Poly1305),
+        Some("chacha8") => Ok(Variant::ChaCha8Poly1305),
+        Some("chacha12") => Ok(Variant::ChaCha12Poly1305),
+        Some("xchacha20") => Ok(Variant::XChaCha20Poly1305),
+        Some(other) => Err(format!(
+            "unknown variant '{other}' (chacha8|chacha12|chacha20|xchacha20)"
+        )),
+    }
+}
+
+fn aead_err(e: Error, variant: Variant) -> String {
+    match e {
+        Error::Auth => "authentication failed".to_string(),
+        Error::BadNonceLength => {
+            let n = variant.nonce_len();
+            format!("--nonce must be {n} bytes ({} hex chars) for this variant", n * 2)
+        }
+    }
 }
 
 fn read_input(path: Option<&str>) -> Result<Vec<u8>, String> {

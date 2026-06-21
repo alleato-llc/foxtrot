@@ -26,3 +26,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   stdin, printing the tag as hex or verifying an expected tag in constant time
   (`--verify`). Dependency-free; gated on the same default-on `cli` feature as
   `foxtrot`, so `--no-default-features` still builds the bare `no_std` library.
+- `chacha::Rounds` (8/12/20) parameterizing `chacha::block`/`apply`, and
+  `chacha::hchacha20` for the XChaCha20 subkey derivation (verified against the
+  `draft-irtf-cfrg-xchacha-03` §2.2.1 vector).
+- `chacha20poly1305::Variant` (`ChaCha8Poly1305`, `ChaCha12Poly1305`,
+  `ChaCha20Poly1305`, `XChaCha20Poly1305`) with `Variant::nonce_len`, plus
+  `chacha20poly1305::Error` (`Auth`, `BadNonceLength`). XChaCha20-Poly1305 is verified
+  against the draft AEAD vector; ChaCha8/12-Poly1305 are nonstandard (no official
+  vectors). The bench gains `chacha8`/`chacha12` keystream and an `xchacha20` seal.
+
+### Changed
+
+- The AEAD functions now take a `Variant` first argument and a byte-slice nonce, and
+  return `Result<_, Error>` (the in-place forms too, since a wrong nonce length is an
+  error): `seal(variant, key, nonce, aad, pt)` etc. `seal_in_place`'s tag is now
+  returned via `Result`. The previous fixed-nonce ChaCha20-only signatures are
+  replaced; pass `Variant::ChaCha20Poly1305` for the old behavior.

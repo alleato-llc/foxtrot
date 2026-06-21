@@ -22,3 +22,17 @@ is the master table.
 - The `signet` CLI (`src/cli/signet.ts`, run with `tsx`): Poly1305 one-time MAC over a
   file or stdin, printing the tag as hex or verifying an expected tag in constant time
   (`--verify`). Exposed as the `signet` package bin and the `npm run signet` script.
+- A `chacha.Rounds` type (`8 | 12 | 20`) parameterizing `chacha.block`/`apply`, and
+  `chacha.hchacha20` for the XChaCha20 subkey (verified against the
+  `draft-irtf-cfrg-xchacha-03` §2.2.1 vector).
+- A `Variant` string union (`"chacha8" | "chacha12" | "chacha20" | "xchacha20"`) with
+  `nonceLen`, and `AuthError` / `NonceLengthError` classes. XChaCha20-Poly1305 is
+  verified against the draft AEAD vector; ChaCha8/12-Poly1305 are nonstandard (no
+  official vectors). `--variant` added to the `foxtrot` CLI.
+
+### Changed
+
+- The AEAD functions now take a `Variant` first argument:
+  `seal(variant, key, nonce, aad, pt)`, `open(...)`, `sealInPlace`/`openInPlace`. A
+  wrong nonce length throws `NonceLengthError`; authentication failure throws
+  `AuthError` (previously a bare `Error`).

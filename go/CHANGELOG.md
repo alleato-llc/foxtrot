@@ -19,3 +19,20 @@ Go-specific details. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 - The `signet` CLI (`cmd/signet/`): Poly1305 one-time MAC over a file or stdin,
   printing the tag as hex or verifying an expected tag with
   `subtle.ConstantTimeCompare` (`--verify`). Standard library only.
+- `chacha.Rounds` (`Rounds8`/`Rounds12`/`Rounds20`) parameterizing `chacha.Block`/
+  `Apply`, and `chacha.HChaCha20` for the XChaCha20 subkey (verified against the
+  `draft-irtf-cfrg-xchacha-03` §2.2.1 vector).
+- `chacha20poly1305.Variant` (`ChaCha8Poly1305`, `ChaCha12Poly1305`,
+  `ChaCha20Poly1305`, `XChaCha20Poly1305`) with `Variant.NonceSize`, `ErrNonceSize`,
+  and `NewVariant` for a `cipher.AEAD` over any variant. XChaCha20-Poly1305 is verified
+  against the draft AEAD vector; ChaCha8/12-Poly1305 are nonstandard (no official
+  vectors). `--variant` added to the `foxtrot` CLI.
+
+### Changed
+
+- The package-level AEAD functions now take a `Variant` first argument and a byte-slice
+  nonce: `Seal(variant, key, nonce, aad, pt) ([]byte, [16]byte, error)`,
+  `Open(variant, ...)`, `SealInPlace`/`OpenInPlace`. A wrong nonce length returns
+  `ErrNonceSize`. `New(key)` still returns the standard ChaCha20-Poly1305
+  `cipher.AEAD`. The removed package const `NonceSize` is replaced by
+  `Variant.NonceSize()`.

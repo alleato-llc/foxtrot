@@ -1,9 +1,11 @@
 # foxtrot
 
-A from-scratch implementation of the ChaCha20-Poly1305 AEAD (RFC 8439), with its
-two halves: the ChaCha20 stream cipher and the Poly1305 one-time MAC. Everything
-is built up from the RFC, with no cryptographic dependencies, and verified
-against the RFC's test vectors.
+A from-scratch implementation of the ChaCha-Poly1305 AEAD family, with its two
+halves: the ChaCha stream cipher and the Poly1305 one-time MAC. The standard
+ChaCha20-Poly1305 (RFC 8439) and the extended-nonce XChaCha20-Poly1305 are
+verified against published test vectors; ChaCha8/12-Poly1305 are also available
+as reduced-round speed variants. Everything is built up from the RFC, with no
+cryptographic dependencies.
 
 The name follows the lineage: Bernstein named the Salsa20 / ChaCha family after
 dances, and foxtrot keeps that thread. The code began as the ChaCha20-Poly1305
@@ -36,14 +38,16 @@ Every port ships a `foxtrot` command-line tool with the same surface, encrypting
 or decrypting over files or stdio:
 
 ```
-foxtrot <encrypt|decrypt> --key <hex> --nonce <hex> [--aad <hex>] [--in <path>] [--out <path>]
+foxtrot <encrypt|decrypt> --key <hex> --nonce <hex> [--variant <name>] [--aad <hex>] [--in <path>] [--out <path>]
 ```
 
-`--key` is 32 bytes (64 hex chars), `--nonce` is 12 bytes (24 hex chars), `--aad`
-is optional, and `--in`/`--out` default to stdin/stdout. `encrypt` writes the
-ciphertext followed by the 16-byte authentication tag; `decrypt` expects that same
-layout. This framing is identical across the three ports, so any port's output
-decrypts with any other port's CLI.
+`--key` is 32 bytes (64 hex chars). `--nonce` is 12 bytes (24 hex chars), or 24
+bytes (48 hex chars) for `xchacha20`. `--variant` is one of `chacha8`, `chacha12`,
+`chacha20` (default), or `xchacha20`. `--aad` is optional, and `--in`/`--out`
+default to stdin/stdout. `encrypt` writes the ciphertext followed by the 16-byte
+authentication tag; `decrypt` expects that same layout. The framing and all four
+variants are identical across the three ports, so any port's output decrypts with
+any other port's CLI.
 
 ```
 # Rust
@@ -88,6 +92,25 @@ Poly1305 is a one-time MAC: each key must authenticate exactly one message.
 Reusing a key is a catastrophic break. The AEAD handles this for you by deriving
 a fresh key per message; if you use the `poly1305` module directly, that
 invariant is yours to keep.
+
+### Variants
+
+The AEAD is selected by a variant; the variant only changes how the ChaCha
+keystream is produced, so Poly1305 and the tag computation are identical across
+all four:
+
+- **chacha20** — the standard ChaCha20-Poly1305 (RFC 8439). 12-byte nonce.
+  Verified against the RFC vector.
+- **xchacha20** — XChaCha20-Poly1305, a 24-byte nonce. An HChaCha20 step folds the
+  key and the first 16 nonce bytes into a subkey, then it is identical
+  ChaCha20-Poly1305 on that subkey and a 12-byte nonce. The long nonce is safe to
+  pick at random, which removes the "never reuse a nonce" footgun. Verified against
+  the IETF draft vector (`draft-irtf-cfrg-xchacha`).
+- **chacha12 / chacha8** — the same construction over reduced-round ChaCha (12 or
+  8 rounds). Faster, but with a smaller security margin. These are nonstandard and
+  have no official test vectors, so they are validated here only by round-trip and
+  by cross-port byte-for-byte agreement, a weaker bar than the standard variants.
+  Prefer chacha20 or xchacha20 unless you specifically need the speed.
 
 ## Versioning and changelogs
 
