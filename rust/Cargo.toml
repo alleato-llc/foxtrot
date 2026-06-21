@@ -8,15 +8,25 @@ edition = "2021"
 license = "MIT"
 
 [features]
-# `default`: no_std with an allocator. `--no-default-features` gives the bare
-# allocation-free, dependency-free core (ChaCha20 + Poly1305 + the AEAD
-# `*_in_place` functions).
-default = ["alloc"]
+# `default`: no_std with an allocator, plus the `foxtrot` CLI binary.
+# `--no-default-features` gives the bare allocation-free, dependency-free core
+# (ChaCha20 + Poly1305 + the AEAD `*_in_place` functions), with no binary, so the
+# library still builds for bare-metal `no_std` targets.
+default = ["alloc", "cli"]
 # `alloc` enables the owned-buffer conveniences: the `Vec`-returning AEAD
 # `seal` / `open` wrappers.
 alloc = []
+# `cli` builds the `foxtrot` command-line tool (std + the `alloc` wrappers).
+cli = ["alloc"]
 
 [dependencies]
+
+# The CLI binary, std-only and dependency-free. Gated on the `cli` feature (on by
+# default) so `--no-default-features` skips it and the bare `no_std` lib still builds.
+[[bin]]
+name = "foxtrot"
+path = "src/bin/foxtrot.rs"
+required-features = ["cli"]
 
 [dev-dependencies]
 # Benchmarks. Trimmed: drop the plotters/rayon weight, keep the bench harness and

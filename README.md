@@ -30,6 +30,34 @@ against the RFC 8439 vectors:
   64-bit length encoding and Poly1305 arithmetic use `BigInt`. Run `npm install`
   then `npm test` from inside `ts/`.
 
+## CLI
+
+Every port ships a `foxtrot` command-line tool with the same surface, encrypting
+or decrypting over files or stdio:
+
+```
+foxtrot <encrypt|decrypt> --key <hex> --nonce <hex> [--aad <hex>] [--in <path>] [--out <path>]
+```
+
+`--key` is 32 bytes (64 hex chars), `--nonce` is 12 bytes (24 hex chars), `--aad`
+is optional, and `--in`/`--out` default to stdin/stdout. `encrypt` writes the
+ciphertext followed by the 16-byte authentication tag; `decrypt` expects that same
+layout. This framing is identical across the three ports, so any port's output
+decrypts with any other port's CLI.
+
+```
+# Rust
+cargo run -q --manifest-path rust/Cargo.toml -- encrypt --key <hex> --nonce <hex> --in msg --out msg.fox
+
+# Go
+go run ./cmd/foxtrot decrypt --key <hex> --nonce <hex> --in msg.fox --out msg   # from go/
+
+# TypeScript
+npm run foxtrot -- encrypt --key <hex> --nonce <hex> --in msg --out msg.fox     # from ts/
+```
+
+A key and nonce must never be reused together for two different messages.
+
 ## Design
 
 ChaCha20-Poly1305 here is the integrated RFC style: the cipher mints a fresh
@@ -42,6 +70,13 @@ Poly1305 is a one-time MAC: each key must authenticate exactly one message.
 Reusing a key is a catastrophic break. The AEAD handles this for you by deriving
 a fresh key per message; if you use the `poly1305` module directly, that
 invariant is yours to keep.
+
+## Versioning and changelogs
+
+foxtrot is versioned per component: the Rust, Go, and TypeScript ports each carry
+their own [semantic version](https://semver.org/) and changelog, with cross-cutting
+work tracked in a Core changelog. See [VERSIONS.md](VERSIONS.md) for the master
+table and the routing rule, and [CLAUDE.md](CLAUDE.md) for repo conventions.
 
 ## License
 

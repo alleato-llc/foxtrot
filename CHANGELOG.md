@@ -1,13 +1,33 @@
-# Changelog
+# Changelog - Core
 
-All notable changes to this project are documented here. The format is based on
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+The **core** changelog for foxtrot: the cross-cutting pieces only - the project-wide
+docs (`README.md`, `CLAUDE.md`, `VERSIONS.md`) and cross-port decisions recorded once
+here and pointed to from each port. Per-port changes live in each
+`<port>/CHANGELOG.md`; [`VERSIONS.md`](VERSIONS.md) is the master table of every
+component and its current version.
 
-## [0.1.0]
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); when a
+release is cut, the `Unreleased` entries get a dated version heading below.
+
+**Rule:** route each change by what it touches. A change to a single port goes in that
+port's changelog; a project-wide doc or a cross-port decision goes here. A change to
+the AEAD output framing is a coordinated change across all three ports, recorded here
+and in every port's changelog. Add the bullet under Added / Changed / Fixed / Removed
+**in the same commit or PR**.
+
+## [Unreleased]
 
 ### Added
 
-- Initial release. From-scratch ChaCha20-Poly1305 AEAD (RFC 8439), with the
-  ChaCha20 stream cipher and Poly1305 one-time MAC, in Rust, Go, and TypeScript.
-  Each port is verified against the RFC 8439 test vectors. Extracted from the
-  dorado project, where these modules originated.
+- Initial project. From-scratch ChaCha20-Poly1305 (RFC 8439) - the ChaCha20 stream
+  cipher, the Poly1305 one-time MAC, and the integrated AEAD - in Rust, Go, and
+  TypeScript, each verified against the RFC 8439 test vectors. Extracted from the
+  dorado project, where these modules originated. Per-port details are in each port's
+  changelog.
+- **CLI output framing (cross-port contract).** Each port ships a `foxtrot` CLI whose
+  `encrypt` writes the ciphertext followed by the 16-byte Poly1305 tag, and whose
+  `decrypt` expects that same layout. The three CLIs produce byte-identical output and
+  decrypt each other's files; this is verified. Changing the framing is a coordinated
+  change across all three ports.
+- Project docs: `README.md`, `CLAUDE.md`, per-component versioning
+  ([`VERSIONS.md`](VERSIONS.md)) and a changelog per port, and the MIT `LICENSE`.

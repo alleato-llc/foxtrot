@@ -4,12 +4,17 @@
   "type": "module",
   "version": "0.1.0",
   "description": "TypeScript port of foxtrot (ChaCha20-Poly1305, RFC 8439), matching the Rust/Go implementations.",
+  "bin": {
+    "foxtrot": "src/cli/foxtrot.ts"
+  },
   "scripts": {
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "foxtrot": "tsx src/cli/foxtrot.ts"
   },
   "devDependencies": {
     "@types/node": "^26.0.0",
+    "tsx": "^4.22.4",
     "typescript": "^5.6.0",
     "vitest": "^2.1.8"
   }

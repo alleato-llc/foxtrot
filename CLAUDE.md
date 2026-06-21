@@ -1,0 +1,84 @@
+# CLAUDE.md
+
+This is the foxtrot repo: a from-scratch ChaCha20-Poly1305 AEAD (RFC 8439), with
+its ChaCha20 stream cipher and Poly1305 one-time MAC, implemented in three
+languages that are byte-for-byte cross-compatible. It began as the
+ChaCha20-Poly1305 modules of the [dorado](https://github.com/alleato-llc/dorado)
+project and was extracted into its own repository; dorado stays Threefish-based and
+no longer ships these primitives.
+
+- `rust/` — the reference implementation: a single crate (`foxtrot`) that is
+  `no_std` with an optional `alloc` feature, plus the `foxtrot` CLI binary (gated on
+  a default-on `cli` feature). The `*_in_place` AEAD functions are allocation-free;
+  the `Vec`-returning `seal`/`open` need `alloc`. ChaCha20 uses native 32-bit ARX;
+  Poly1305 uses five 26-bit limbs. Run cargo from inside `rust/`.
+- `go/` — a Go module (`github.com/alleato-llc/foxtrot/go`), standard library only:
+  same from-scratch primitives, same AEAD output framing. The AEAD also implements
+  the stdlib `crypto/cipher.AEAD` interface. The `foxtrot` CLI is in
+  `cmd/foxtrot/`. Run go from inside `go/`.
+- `ts/` — a TypeScript package (`@foxtrot/ts`) for Node and the browser: same
+  from-scratch primitives, same framing. The 64-bit length encoding and Poly1305
+  arithmetic use `BigInt`. The `foxtrot` CLI is `src/cli/foxtrot.ts`, run with
+  `tsx`. Run npm from inside `ts/`.
+
+The Rust implementation is the reference and the baseline for vectors. Each port is
+verified against the RFC 8439 test vectors, and the three CLIs produce byte-identical
+output that decrypts across all three.
+
+## What it is
+
+ChaCha20-Poly1305 here is the integrated RFC style: the cipher mints a fresh
+one-time Poly1305 key per message from keystream block 0, encrypts the data from
+block 1 on, and authenticates the associated data and ciphertext together
+(`aad || pad16 || ciphertext || pad16 || len(aad) || len(ciphertext)`). Tag
+comparison is constant-time.
+
+> Educational and unaudited. Verified against the RFC test vectors, but not audited.
+> For production use, prefer an audited library.
+
+Poly1305 is a one-time MAC: each key must authenticate exactly one message. The AEAD
+handles this by deriving a fresh key per message; if you use the `poly1305` module
+directly, that invariant is yours to keep.
+
+## The CLI
+
+Every port ships a `foxtrot` CLI with the same surface:
+
+```
+foxtrot <encrypt|decrypt> --key <hex> --nonce <hex> [--aad <hex>] [--in <path>] [--out <path>]
+```
+
+`--key` is 32 bytes (64 hex chars), `--nonce` is 12 bytes (24 hex chars), `--aad` is
+optional, and `--in`/`--out` default to stdin/stdout. Both binaries accept `--help`
+and `--version`. The **output framing is a cross-port contract**: `encrypt` writes
+the ciphertext followed by the 16-byte tag, and `decrypt` expects the same, so any
+port's output decrypts with any other port's CLI. Do not change the framing in one
+port without changing all three.
+
+## How to verify
+
+- Rust: `cargo test` and `cargo clippy --all-targets -- -D warnings` from `rust/`;
+  `cargo build --no-default-features` must still build the bare `no_std` lib (no
+  binary).
+- Go: `go test ./...` and `go vet ./...` from `go/`.
+- TypeScript: `npm test` and `npm run typecheck` from `ts/` (run `npm install` first).
+
+When changing an algorithm or the AEAD framing, keep `rust/`, `go/`, and `ts/` in
+sync or cross-compatibility breaks. That property is the point of having three ports.
+
+## Conventions
+
+- No em dashes anywhere.
+- No fabricated metrics, benchmarks, or statistics. If a number cannot be measured or
+  verified, leave it out.
+- Direct prose, minimal formatting, no marketing tone. The project is educational and
+  unaudited; do not call it secure or production-ready.
+- Keep changes scoped to what is asked.
+- Do not add dependencies without asking first.
+- Be honest about limitations rather than papering over them.
+- Update the changelog as you go, routed by what you touched. Versioning is
+  per-component (see [VERSIONS.md](VERSIONS.md)): a change to a single port goes in
+  that port's `<port>/CHANGELOG.md`; a project-wide doc or a cross-port decision goes
+  in the top-level `CHANGELOG.md` (Core). A change to the AEAD output framing is a
+  coordinated change across all three ports, recorded in Core and each port's log.
+  Add the bullet under Added / Changed / Fixed / Removed in the same commit or PR.
