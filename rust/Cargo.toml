@@ -1,0 +1,30 @@
+[package]
+name = "foxtrot"
+description = "A from-scratch implementation of the ChaCha20-Poly1305 AEAD (RFC 8439), with its ChaCha20 stream cipher and Poly1305 one-time MAC."
+keywords = ["cryptography", "aead", "chacha20", "poly1305", "arx"]
+categories = ["cryptography", "no-std"]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[features]
+# `default`: no_std with an allocator. `--no-default-features` gives the bare
+# allocation-free, dependency-free core (ChaCha20 + Poly1305 + the AEAD
+# `*_in_place` functions).
+default = ["alloc"]
+# `alloc` enables the owned-buffer conveniences: the `Vec`-returning AEAD
+# `seal` / `open` wrappers.
+alloc = []
+
+[dependencies]
+
+[dev-dependencies]
+# Benchmarks. Trimmed: drop the plotters/rayon weight, keep the bench harness and
+# its run-over-run regression tracking.
+criterion = { version = "0.5", default-features = false, features = [
+    "cargo_bench_support",
+] }
+
+[[bench]]
+name = "throughput"
+harness = false

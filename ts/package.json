@@ -1,0 +1,16 @@
+{
+  "name": "@foxtrot/ts",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "description": "TypeScript port of foxtrot (ChaCha20-Poly1305, RFC 8439), matching the Rust/Go implementations.",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^26.0.0",
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.8"
+  }
+}
