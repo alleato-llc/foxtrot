@@ -16,3 +16,6 @@ Go-specific details. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 - The `foxtrot` CLI (`cmd/foxtrot/`): `encrypt`/`decrypt` over files or stdio with
   `--key`/`--nonce`/`--aad`/`--in`/`--out`, plus `--help`/`--version`. Standard
   library only.
+- The `signet` CLI (`cmd/signet/`): Poly1305 one-time MAC over a file or stdin,
+  printing the tag as hex or verifying an expected tag with
+  `subtle.ConstantTimeCompare` (`--verify`). Standard library only.

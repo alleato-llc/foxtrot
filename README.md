@@ -58,6 +58,24 @@ npm run foxtrot -- encrypt --key <hex> --nonce <hex> --in msg --out msg.fox     
 
 A key and nonce must never be reused together for two different messages.
 
+### signet (Poly1305 one-time MAC)
+
+Each port also ships `signet`, which computes the raw Poly1305 tag of a message
+under a 32-byte one-time key:
+
+```
+signet --key <hex> [--in <path>] [--verify <hex>]
+```
+
+With no `--verify` it prints the 16-byte tag as hex; with `--verify <hex>` it
+recomputes and compares in constant time, exiting 0 on match and 1 on mismatch.
+
+This is the raw primitive, exposed for completeness. **Poly1305 is a one-time
+MAC: a key must authenticate exactly one message, and reusing a key is a complete
+break.** Unless you specifically need the bare MAC, use the `foxtrot` AEAD above,
+which derives a fresh one-time key per message for you. (Note: Poly1305 is not a
+general-purpose hash function; it is a keyed, one-time authenticator.)
+
 ## Design
 
 ChaCha20-Poly1305 here is the integrated RFC style: the cipher mints a fresh

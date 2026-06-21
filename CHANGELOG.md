@@ -31,3 +31,8 @@ and in every port's changelog. Add the bullet under Added / Changed / Fixed / Re
   change across all three ports.
 - Project docs: `README.md`, `CLAUDE.md`, per-component versioning
   ([`VERSIONS.md`](VERSIONS.md)) and a changelog per port, and the MIT `LICENSE`.
+- `signet`, a Poly1305 one-time MAC binary, in all three ports: prints the 16-byte
+  tag of a message under a one-time key, or verifies an expected tag in constant time
+  (`--verify`). The tag output matches the RFC 8439 vector across all three ports.
+  Poly1305 is a one-time MAC, not a hash function, so this is deliberately not framed
+  as a hashing tool. Per-port details are in each port's changelog.

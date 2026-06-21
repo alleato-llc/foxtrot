@@ -21,11 +21,17 @@ cli = ["alloc"]
 
 [dependencies]
 
-# The CLI binary, std-only and dependency-free. Gated on the `cli` feature (on by
-# default) so `--no-default-features` skips it and the bare `no_std` lib still builds.
+# The CLI binaries, std-only and dependency-free. Gated on the `cli` feature (on by
+# default) so `--no-default-features` skips them and the bare `no_std` lib still builds.
+# `foxtrot` is the ChaCha20-Poly1305 AEAD tool; `signet` is the Poly1305 one-time MAC.
 [[bin]]
 name = "foxtrot"
 path = "src/bin/foxtrot.rs"
+required-features = ["cli"]
+
+[[bin]]
+name = "signet"
+path = "src/bin/signet.rs"
 required-features = ["cli"]
 
 [dev-dependencies]

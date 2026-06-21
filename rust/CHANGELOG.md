@@ -22,3 +22,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   library with no binary.
 - A criterion `throughput` bench (`benches/throughput.rs`) for ChaCha20, Poly1305,
   and the AEAD seal.
+- The `signet` CLI binary (`src/bin/signet.rs`): Poly1305 one-time MAC over a file or
+  stdin, printing the tag as hex or verifying an expected tag in constant time
+  (`--verify`). Dependency-free; gated on the same default-on `cli` feature as
+  `foxtrot`, so `--no-default-features` still builds the bare `no_std` library.

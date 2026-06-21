@@ -19,3 +19,6 @@ is the master table.
   files or stdio with `--key`/`--nonce`/`--aad`/`--in`/`--out`, plus
   `--help`/`--version`. Exposed as the `foxtrot` package bin and the `npm run foxtrot`
   script.
+- The `signet` CLI (`src/cli/signet.ts`, run with `tsx`): Poly1305 one-time MAC over a
+  file or stdin, printing the tag as hex or verifying an expected tag in constant time
+  (`--verify`). Exposed as the `signet` package bin and the `npm run signet` script.

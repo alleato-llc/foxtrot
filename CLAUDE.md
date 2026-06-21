@@ -40,20 +40,36 @@ Poly1305 is a one-time MAC: each key must authenticate exactly one message. The 
 handles this by deriving a fresh key per message; if you use the `poly1305` module
 directly, that invariant is yours to keep.
 
-## The CLI
+## The CLIs
 
-Every port ships a `foxtrot` CLI with the same surface:
+Every port ships two binaries with the same surface across languages.
+
+`foxtrot` is the ChaCha20-Poly1305 AEAD tool:
 
 ```
 foxtrot <encrypt|decrypt> --key <hex> --nonce <hex> [--aad <hex>] [--in <path>] [--out <path>]
 ```
 
 `--key` is 32 bytes (64 hex chars), `--nonce` is 12 bytes (24 hex chars), `--aad` is
-optional, and `--in`/`--out` default to stdin/stdout. Both binaries accept `--help`
-and `--version`. The **output framing is a cross-port contract**: `encrypt` writes
-the ciphertext followed by the 16-byte tag, and `decrypt` expects the same, so any
-port's output decrypts with any other port's CLI. Do not change the framing in one
-port without changing all three.
+optional, and `--in`/`--out` default to stdin/stdout. The **output framing is a
+cross-port contract**: `encrypt` writes the ciphertext followed by the 16-byte tag,
+and `decrypt` expects the same, so any port's output decrypts with any other port's
+CLI. Do not change the framing in one port without changing all three.
+
+`signet` is the Poly1305 one-time MAC tool:
+
+```
+signet --key <hex> [--in <path>] [--verify <hex>]
+```
+
+It prints the 16-byte tag as hex, or with `--verify <hex>` compares in constant time
+(exit 0 on match, 1 on mismatch). Poly1305 is a ONE-TIME MAC, not a hash function:
+each key authenticates exactly one message, and reuse is a complete break. The help
+text warns about this; do not reframe `signet` as a general-purpose hashing tool.
+
+Both binaries accept `--help` and `--version`. In Rust they are gated on the
+default-on `cli` feature; in Go they are `cmd/foxtrot` and `cmd/signet`; in TS they
+are `src/cli/*.ts`, run with `tsx` and exposed as package bins.
 
 ## How to verify
 
