@@ -10,13 +10,13 @@ const tools = [
   {
     name: "foxtrot",
     badge: "encrypt / decrypt",
-    langs: "Rust · Go · TypeScript · browser",
-    body: "The AEAD tool: encrypt and decrypt files or stdin with ChaCha-Poly1305. Pick a variant, pass a key and nonce, with optional associated data. The command-line interface is ported to three languages plus the in-browser demo, all reading the same framing.",
+    langs: "Rust · Go · C · C++ · Zig · Java · Python · Haskell · TS · browser",
+    body: "The AEAD tool: encrypt and decrypt files or stdin with ChaCha-Poly1305. Pick a variant, pass a key and nonce, with optional associated data. The command-line interface is ported to nine languages plus the in-browser demo, all reading the same framing.",
   },
   {
     name: "signet",
     badge: "one-time MAC",
-    langs: "Rust · Go · TypeScript · browser",
+    langs: "Rust · Go · C · C++ · Zig · Java · Python · Haskell · TS · browser",
     body: "The Poly1305 one-time MAC tool: print a 16-byte tag for a message under a key, or verify one in constant time. A one-time MAC, not a hash function: each key authenticates exactly one message, and reuse is a complete break.",
   },
 ];
@@ -62,22 +62,28 @@ const primitives = [
 
 // Implementations as rows. The columns are the differences only; the primitives,
 // framing, and cross-compatibility are identical everywhere (stated in the lead).
-const cmpCols = ["Role", "Cipher arithmetic", "AEAD surface", "Notable"];
+const cmpCols = ["Role", "Cipher arithmetic", "Notable"];
 const cmpRows = [
   {
     name: "Rust",
     ref: true,
-    cells: ["Reference; lib + 2 CLIs", "native 32-bit ARX; 26-bit Poly1305 limbs", "in-place + Vec wrappers", "no_std + optional alloc; #![forbid(unsafe_code)]"],
+    cells: ["Reference; lib + 2 CLIs", "native 32-bit ARX; 26-bit Poly1305 limbs", "no_std + optional alloc; #![forbid(unsafe_code)]"],
   },
-  { name: "Go", cells: ["Port; 2 CLIs", "native; standard library only", "in-place + slice wrappers", "implements crypto/cipher.AEAD"] },
-  { name: "TypeScript · Node", cells: ["Port; 2 CLIs", "BigInt for 64-bit lengths + Poly1305", "in-place + array wrappers", "run with tsx"] },
-  { name: "TypeScript · Browser", cells: ["This page's demo", "WASM (Rust core)", "seal / open / mac", "byte-identical to the CLIs"] },
+  { name: "Go", cells: ["Port; 2 CLIs", "native; standard library only", "implements crypto/cipher.AEAD"] },
+  { name: "C", cells: ["Port; 2 CLIs", "native (C17)", "no deps; builds -ffreestanding"] },
+  { name: "C++", cells: ["Port; 2 CLIs", "native (C++23)", "std::span / std::expected"] },
+  { name: "Zig", cells: ["Port; 2 CLIs", "native (Zig 0.16)", "ReleaseSafe; builds freestanding"] },
+  { name: "Java", cells: ["Port; 2 CLIs", "int two's-complement ARX", "runnable jars; no runtime deps"] },
+  { name: "Python", cells: ["Port; 2 CLIs", "int masking; BigInt-free", "pure Python; zero dependencies"] },
+  { name: "Haskell", cells: ["Port; 2 CLIs", "Word32 / Word64 ARX", "base + bytestring only"] },
+  { name: "TypeScript · Node", cells: ["Port; 2 CLIs", "BigInt for 64-bit lengths + Poly1305", "run with tsx"] },
+  { name: "TypeScript · Browser", cells: ["This page's demo", "WASM (Rust core)", "byte-identical to the CLIs"] },
 ];
 ---
 
 <Layout
   title="foxtrot — ChaCha-Poly1305, from scratch"
-  description="An educational, from-scratch implementation of the ChaCha-Poly1305 AEAD family (ChaCha8/12/20-Poly1305 and XChaCha20-Poly1305) with its ChaCha stream cipher and Poly1305 one-time MAC, byte-for-byte cross-compatible in Rust, Go, and TypeScript."
+  description="An educational, from-scratch implementation of the ChaCha-Poly1305 AEAD family (ChaCha8/12/20-Poly1305 and XChaCha20-Poly1305) with its ChaCha stream cipher and Poly1305 one-time MAC, byte-for-byte cross-compatible across nine languages: Rust, Go, C, C++, Zig, Java, Python, Haskell, and TypeScript."
 >
   <section class="hero">
     <div class="wrap">
@@ -88,7 +94,7 @@ const cmpRows = [
         The ChaCha stream cipher and the Poly1305 one-time MAC, tied together in
         the integrated RFC style, with a small honest tool stack on top: an AEAD
         encrypt/decrypt tool and a Poly1305 MAC tool, in four variants and one
-        output framing, implemented in Rust, Go, and TypeScript and verified to be
+        output framing, implemented in nine languages and verified to be
         byte-for-byte cross-compatible.
       </p>
       <div class="cta">
@@ -103,7 +109,7 @@ const cmpRows = [
       <h2>Two tools, one AEAD</h2>
       <p class="sub">
         The project is the cipher and MAC, plus two tools that read one shared
-        output framing. Both are ported across all three languages and run in the
+        output framing. Both are ported across all nine languages and run in the
         browser demo below.
       </p>
       <div class="grid">
@@ -249,13 +255,13 @@ const cmpRows = [
         </li>
         <li>
           <b>Cross-port known-answer tests</b> for the reduced-round ChaCha8 and
-          ChaCha12 variants, which have no official vectors: all three ports assert
+          ChaCha12 variants, which have no official vectors: all nine ports assert
           the same committed bytes.
         </li>
         <li>
-          <b>Cross-decryption</b>: each port's CLI output decrypts with every other
-          port's CLI, and the demo above runs the same Rust core, so its output
-          matches too.
+          <b>Cross-decryption</b>: a test harness builds every port's CLIs and checks
+          that any port's output decrypts with every other port's, across all four
+          variants. The demo above runs the same Rust core, so its output matches too.
         </li>
         <li>
           <b>Constant-time tag comparison</b>, and <code>#![forbid(unsafe_code)]</code>{" "}
@@ -267,13 +273,13 @@ const cmpRows = [
 
   <section id="implementations">
     <div class="wrap">
-      <h2>One AEAD, three ports</h2>
+      <h2>One AEAD, nine ports</h2>
       <p class="sub">
-        Foxtrot is written three ways: Rust (the reference), Go, and a TypeScript
-        port that runs in Node and, compiled to WebAssembly, in your browser. All
-        reimplement the same ChaCha and Poly1305 from scratch, share the same output
-        framing, and are byte-for-byte cross-compatible, so a message sealed by one
-        opens in the others.
+        Foxtrot is written nine ways: Rust (the reference), Go, C, C++, Zig, Java,
+        Python, Haskell, and a TypeScript port that runs in Node and, compiled to
+        WebAssembly, in your browser. All reimplement the same ChaCha and Poly1305
+        from scratch, share the same output framing, and are byte-for-byte
+        cross-compatible, so a message sealed by one opens in the others.
       </p>
       <div class="cmp-scroll">
         <table class="cmp">
@@ -311,9 +317,9 @@ const cmpRows = [
     <div class="wrap">
       <h2>Build and run</h2>
       <p class="sub">
-        The reference build is the Rust crate in <code>rust/</code>. The Go and
-        TypeScript ports build the same <code>foxtrot</code> and <code>signet</code>
-        commands over the same framing (see the comparison above).
+        The reference build is the Rust crate in <code>rust/</code>. The eight other
+        ports build the same <code>foxtrot</code> and <code>signet</code> commands
+        over the same framing (see the comparison above).
       </p>
       <pre class="snippet mono"><code>cd rust
 cargo build --release
