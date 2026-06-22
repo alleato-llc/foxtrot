@@ -85,3 +85,13 @@ AEAD, which derives a fresh one-time key per message.
 
 Both binaries accept `-h`/`--help` and `--version` (`0.1.0`). Errors go to stderr
 prefixed `foxtrot: ` / `signet: ` with exit code 1.
+
+## Secret-memory hygiene
+
+The library zeroes its transient derived secrets (the one-time Poly1305 key and, for
+XChaCha20, the HChaCha20 inner key) after use with a compiler-resistant volatile
+wipe, and the CLIs `mlock` the decoded 32-byte key buffer out of swap (best-effort:
+failure is ignored) and `munlock` + wipe it on every exit. This is defense in depth,
+not a guarantee: the caller-owned key passed into `seal`/`open` is never wiped by the
+library, and copies the compiler or OS may have made elsewhere (registers, spilled
+stack, swap before the lock) cannot be reached.

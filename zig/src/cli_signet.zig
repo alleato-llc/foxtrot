@@ -9,6 +9,11 @@
 const std = @import("std");
 const foxtrot = @import("foxtrot");
 
+// POSIX mlock/munlock (libc), used best-effort to keep the decoded key buffer out
+// of swap. The foxtrot library module stays libc-free; only this CLI links libc.
+extern "c" fn mlock(addr: *const anyopaque, len: usize) c_int;
+extern "c" fn munlock(addr: *const anyopaque, len: usize) c_int;
+
 const version = "0.1.0";
 const tag_size = 16;
 
@@ -126,9 +131,20 @@ pub fn main(init: std.process.Init) !void {
 
     if (key_hex == null) fail("--key is required", .{});
     const key_bytes = unhex(a, key_hex.?) catch fail("key: invalid hex", .{});
-    defer a.free(key_bytes);
+    // Wipe the intermediate decoded-hex bytes too, not just the [32]u8 copy.
+    defer {
+        std.crypto.secureZero(u8, key_bytes);
+        a.free(key_bytes);
+    }
     if (key_bytes.len != 32) fail("key must be 32 bytes, got {d}", .{key_bytes.len});
     var key: [32]u8 = undefined;
+    // Best-effort: lock the key out of swap, and wipe + unlock on exit. mlock may
+    // fail (permissions, RLIMIT_MEMLOCK); ignore the result, the wipe still runs.
+    _ = mlock(&key, key.len);
+    defer {
+        std.crypto.secureZero(u8, &key);
+        _ = munlock(&key, key.len);
+    }
     @memcpy(key[0..32], key_bytes);
 
     const message = readInput(a, io, in_path);

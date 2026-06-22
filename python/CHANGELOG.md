@@ -8,6 +8,15 @@ records the Python-specific details. Format:
 
 ## [Unreleased]
 
+### Changed
+
+- Best-effort secret-memory hygiene: the `foxtrot` and `signet` CLIs now hold the
+  decoded `--key` in a `bytearray` and overwrite it to zero after the operation, and
+  the library zeros the transient one-time Poly1305 key and the XChaCha20 inner key
+  after use. No output bytes or public API changed. Limitations: CPython may retain
+  other copies (the immutable `--key` string and any `bytes` the API copies into
+  cannot be wiped) and there is no `mlock`, so keys may still reach swap.
+
 ### Added
 
 - The `foxtrot.chacha`, `foxtrot.poly1305`, and `foxtrot.chacha20poly1305` modules:

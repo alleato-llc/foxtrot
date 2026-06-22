@@ -14,6 +14,12 @@ demo). Cross-cutting changes live in the [Core CHANGELOG](../CHANGELOG.md);
   "One AEAD, nine ports" implementations table, and the verification and build
   sections. The table dropped the redundant "AEAD surface" column to stay readable
   at ten rows.
+- Added a "Secret memory" column to the implementations table reflecting the real
+  per-port gradient (wipe + mlock / wipe / best-effort / caller-managed), with an
+  honest note that it is defense in depth and that the no-KDF and no-streaming axes
+  are uniform across ports (so they stay in prose, not columns). Corrected the Rust
+  row, which no longer claims `#![forbid(unsafe_code)]` (the wipe helper needs one
+  audited `unsafe`).
 
 ## [0.1.0]
 

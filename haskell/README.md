@@ -98,7 +98,9 @@ use prefer the AEAD, which derives a fresh one-time key per message.
 
 ## Secret handling
 
-Caller-managed, like the Python and Java ports: secrets live in GC-managed
-`ByteString`s that are not wiped, and the CLIs do not lock memory. This is weaker
-than the Rust/C/Zig/Go ports; it is a known limitation of this educational port,
-not a guarantee.
+Caller-managed: secrets live in GC-managed `ByteString`s that are not wiped, and
+the CLIs do not lock memory. Unlike the Java, Python, and TypeScript ports (which
+overwrite their mutable key buffer on a best-effort basis), the immutable
+`ByteString` key here has no in-place buffer to clear, so it is left as is. This is
+weaker than the Rust/C/C++/Zig/Go ports (which wipe, and the last four also
+`mlock`); it is a known limitation of this educational port, not a guarantee.

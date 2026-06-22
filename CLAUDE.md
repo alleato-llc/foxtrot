@@ -69,6 +69,14 @@ authenticates the associated data and ciphertext together
 (`aad || pad16 || ciphertext || pad16 || len(aad) || len(ciphertext)`). Tag
 comparison is constant-time.
 
+Each port wipes key material after use (the CLI's decoded key and the transient
+derived one-time key / subkey) with a compiler-resistant zero; the native ports
+(C, C++, Zig, Go) also best-effort `mlock` the CLI key out of swap. This is defense
+in depth, not a guarantee (a GC runtime may keep copies; nothing reaches secrets in
+swap before the lock). Preserve the wiping when editing seal/open or the CLIs, and
+do not wipe the caller-owned key argument inside the library. The wiping must never
+change output: `scripts/crosstest.sh` is the regression net.
+
 > Educational and unaudited. Verified against published test vectors, but not
 > audited. For production use, prefer an audited library.
 

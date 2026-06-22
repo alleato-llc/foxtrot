@@ -7,6 +7,15 @@ C-specific details. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
 
 ## [Unreleased]
 
+### Changed
+
+- Secret-memory hygiene: the AEAD now wipes its transient derived key material (the
+  one-time Poly1305 key and the inner/XChaCha20 key) after seal/open with a
+  compiler-resistant volatile wipe (`src/secmem.h`, freestanding-safe), leaving the
+  caller's key argument untouched; the `foxtrot` and `signet` CLIs wipe their decoded
+  32-byte key buffer before exit and `mlock` it best-effort (POSIX `<sys/mman.h>`,
+  failure ignored). No output bytes or public API changed.
+
 ### Added
 
 - The `chacha`, `poly1305`, and `chacha20poly1305` modules (C17): from-scratch

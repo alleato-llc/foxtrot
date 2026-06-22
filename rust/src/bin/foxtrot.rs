@@ -97,7 +97,10 @@ fn run() -> Result<(), String> {
     }
 
     let variant = parse_variant(variant_str.as_deref())?;
-    let key = fixed::<32>(&unhex(&key_hex.ok_or("--key is required")?)?, "key")?;
+    let mut key_bytes = unhex(&key_hex.ok_or("--key is required")?)?;
+    let mut key = fixed::<32>(&key_bytes, "key")?;
+    // The decoded-hex intermediate also held the raw key; wipe it now.
+    wipe(&mut key_bytes);
     let nonce = unhex(&nonce_hex.ok_or("--nonce is required")?)?;
     let aad = match aad_hex {
         Some(h) => unhex(&h)?,
@@ -106,19 +109,40 @@ fn run() -> Result<(), String> {
 
     let input = read_input(in_path.as_deref())?;
 
-    let output = if encrypting {
-        let (mut ct, tag) = seal(variant, &key, &nonce, &aad, &input).map_err(|e| aead_err(e, variant))?;
-        ct.extend_from_slice(&tag);
-        ct
+    if !encrypting && input.len() < TAG_LEN {
+        wipe(&mut key);
+        return Err("input is too short to contain a tag".into());
+    }
+
+    let result = if encrypting {
+        seal(variant, &key, &nonce, &aad, &input).map(|(mut ct, tag)| {
+            ct.extend_from_slice(&tag);
+            ct
+        })
     } else {
-        if input.len() < TAG_LEN {
-            return Err("input is too short to contain a tag".into());
-        }
         let (ct, tag) = input.split_at(input.len() - TAG_LEN);
-        open(variant, &key, &nonce, &aad, ct, tag).map_err(|e| aead_err(e, variant))?
+        open(variant, &key, &nonce, &aad, ct, tag)
     };
 
+    // The 32-byte key buffer has served its purpose; wipe it before returning.
+    wipe(&mut key);
+
+    let output = result.map_err(|e| aead_err(e, variant))?;
     write_output(out_path.as_deref(), &output)
+}
+
+/// Compiler-resistant zeroing of a byte buffer: volatile per-byte writes plus a
+/// `SeqCst` compiler fence so the stores are not optimized away. Best-effort
+/// (no mlock; the bytes may already have been copied or swapped).
+fn wipe(buf: &mut [u8]) {
+    for byte in buf.iter_mut() {
+        // SAFETY: `byte` is a valid, aligned, exclusively-owned pointer to one
+        // initialized `u8`; `write_volatile` only makes the store un-elidable.
+        unsafe {
+            std::ptr::write_volatile(byte, 0);
+        }
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
 }
 
 fn parse_variant(name: Option<&str>) -> Result<Variant, String> {

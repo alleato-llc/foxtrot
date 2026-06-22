@@ -23,6 +23,7 @@ import (
 	"fmt"
 
 	"github.com/alleato-llc/foxtrot/go/chacha"
+	"github.com/alleato-llc/foxtrot/go/internal/wipe"
 	"github.com/alleato-llc/foxtrot/go/poly1305"
 )
 
@@ -123,7 +124,13 @@ func SealInPlace(v Variant, key *[32]byte, nonce, aad, buf []byte) ([16]byte, er
 	}
 	otk := polyKey(&k, &n, rounds)
 	chacha.Apply(&k, 1, &n, rounds, buf)
-	return computeTag(&otk, aad, buf), nil
+	tag := computeTag(&otk, aad, buf)
+	// Defense in depth: zero the transient derived key material. k is the
+	// XChaCha20 subkey or a local copy of the caller's key, never the caller's
+	// buffer; otk is the one-time Poly1305 key from keystream block 0.
+	wipe.Bytes(otk[:])
+	wipe.Bytes(k[:])
+	return tag, nil
 }
 
 // OpenInPlace verifies and decrypts in place: buf holds the ciphertext on entry
@@ -136,6 +143,11 @@ func OpenInPlace(v Variant, key *[32]byte, nonce, aad, buf, tag []byte) error {
 	}
 	otk := polyKey(&k, &n, rounds)
 	expected := computeTag(&otk, aad, buf)
+	// Defense in depth: zero the transient derived key material before
+	// returning by any path. k is the XChaCha20 subkey or a local copy of the
+	// caller's key, never the caller's buffer; otk is the one-time Poly1305 key.
+	defer wipe.Bytes(otk[:])
+	defer wipe.Bytes(k[:])
 	if subtle.ConstantTimeCompare(expected[:], tag) != 1 {
 		return ErrOpen
 	}

@@ -55,6 +55,16 @@ byte[] plaintext = ChaChaPoly1305.open(Variant.CHACHA20_POLY1305, key, nonce, aa
 `sealInPlace` / `openInPlace` operate on a caller-owned buffer and return / take the
 tag separately.
 
+### Secret memory
+
+Best-effort only. The library zeroes its transient derived key material (the one-time
+Poly1305 key and the XChaCha20 subkey / inner key) with `Arrays.fill` after use; it
+does not touch the caller's key argument. The CLIs wipe their decoded 32-byte key
+`byte[]` with `Arrays.fill` in a `finally` block. This is not a guarantee: the JVM may
+have copied the key bytes (GC moves objects, the immutable `--key` String cannot be
+wiped), and there is no memory locking (no `mlock`, which would need FFI or a
+dependency).
+
 ## CLIs
 
 Two command-line tools share the surface of the other ports.

@@ -1,6 +1,7 @@
 package com.alleato.foxtrot;
 
 import java.security.MessageDigest;
+import java.util.Arrays;
 
 /**
  * From-scratch ChaCha-Poly1305 AEAD family (RFC 8439 section 2.8, plus the
@@ -122,8 +123,17 @@ public final class ChaChaPoly1305 {
     public static byte[] sealInPlace(Variant variant, byte[] key, byte[] nonce, byte[] aad, byte[] buf) {
         Inner in = resolve(variant, key, nonce);
         byte[] otk = polyKey(in);
-        ChaCha.apply(in.key(), 1, in.nonce(), in.rounds(), buf);
-        return computeTag(otk, aad, buf);
+        try {
+            ChaCha.apply(in.key(), 1, in.nonce(), in.rounds(), buf);
+            return computeTag(otk, aad, buf);
+        } finally {
+            // Best-effort defense in depth: zero the transient one-time Poly1305
+            // key and the library-owned inner key (the derived XChaCha20 subkey, or
+            // the clone of the caller's key for the other variants). The caller's
+            // own key argument is not owned here and is left untouched.
+            Arrays.fill(otk, (byte) 0);
+            Arrays.fill(in.key(), (byte) 0);
+        }
     }
 
     /**
@@ -136,11 +146,20 @@ public final class ChaChaPoly1305 {
             throws AuthenticationException {
         Inner in = resolve(variant, key, nonce);
         byte[] otk = polyKey(in);
-        byte[] expected = computeTag(otk, aad, buf);
-        if (!MessageDigest.isEqual(expected, tag)) {
-            throw new AuthenticationException("message authentication failed");
+        try {
+            byte[] expected = computeTag(otk, aad, buf);
+            if (!MessageDigest.isEqual(expected, tag)) {
+                throw new AuthenticationException("message authentication failed");
+            }
+            ChaCha.apply(in.key(), 1, in.nonce(), in.rounds(), buf);
+        } finally {
+            // Best-effort defense in depth: zero the transient one-time Poly1305
+            // key and the library-owned inner key (the derived XChaCha20 subkey, or
+            // the clone of the caller's key for the other variants). The caller's
+            // own key argument is not owned here and is left untouched.
+            Arrays.fill(otk, (byte) 0);
+            Arrays.fill(in.key(), (byte) 0);
         }
-        ChaCha.apply(in.key(), 1, in.nonce(), in.rounds(), buf);
     }
 
     /** Encrypts and authenticates, returning ciphertext followed by the tag. */

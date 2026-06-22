@@ -17,16 +17,19 @@ add_library(foxtrot STATIC
   src/chacha.cpp
   src/poly1305.cpp
   src/chacha20poly1305.cpp
+  src/secure_wipe.cpp
 )
 target_include_directories(foxtrot PUBLIC include)
 
 # The two CLIs: the AEAD tool and the Poly1305 one-time MAC tool.
 add_executable(foxtrot_cli src/cli_foxtrot.cpp)
 target_link_libraries(foxtrot_cli PRIVATE foxtrot)
+target_include_directories(foxtrot_cli PRIVATE src)
 set_target_properties(foxtrot_cli PROPERTIES OUTPUT_NAME foxtrot)
 
 add_executable(signet src/cli_signet.cpp)
 target_link_libraries(signet PRIVATE foxtrot)
+target_include_directories(signet PRIVATE src)
 
 enable_testing()
 add_executable(foxtrot_test tests/test.cpp)

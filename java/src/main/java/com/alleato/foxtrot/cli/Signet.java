@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.util.Arrays;
 
 /**
  * Poly1305 one-time MAC (RFC 8439) CLI over a file or stdin. Uses only the
@@ -91,19 +92,26 @@ public final class Signet {
             throw new CliError("key must be 32 bytes, got " + key.length);
         }
 
-        byte[] message = readInput(inPath);
-        byte[] tag = Poly1305.mac(key, message);
+        // Best-effort: wipe the decoded key buffer after the operation, even on
+        // error paths. The immutable --key String holding the original hex cannot
+        // be cleared, and the JVM may have copied the bytes; this is not a guarantee.
+        try {
+            byte[] message = readInput(inPath);
+            byte[] tag = Poly1305.mac(key, message);
 
-        if (verifyHex == null) {
-            System.out.println(toHex(tag));
-            return true;
-        }
+            if (verifyHex == null) {
+                System.out.println(toHex(tag));
+                return true;
+            }
 
-        byte[] expected = unhex(verifyHex, "verify");
-        if (expected.length != TAG_SIZE) {
-            throw new CliError("expected tag must be " + TAG_SIZE + " bytes, got " + expected.length);
+            byte[] expected = unhex(verifyHex, "verify");
+            if (expected.length != TAG_SIZE) {
+                throw new CliError("expected tag must be " + TAG_SIZE + " bytes, got " + expected.length);
+            }
+            return MessageDigest.isEqual(tag, expected);
+        } finally {
+            Arrays.fill(key, (byte) 0);
         }
-        return MessageDigest.isEqual(tag, expected);
     }
 
     private static String value(String[] args, int i, String flag) throws CliError {

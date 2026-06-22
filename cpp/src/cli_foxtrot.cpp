@@ -18,7 +18,10 @@
 #include <string_view>
 #include <vector>
 
+#include <sys/mman.h>
+
 #include "foxtrot/chacha20poly1305.hpp"
+#include "secure_wipe.hpp"
 
 namespace {
 
@@ -206,6 +209,20 @@ int run(const std::vector<std::string>& args) {
 
     std::array<std::uint8_t, 32> key{};
     std::copy(key_b.begin(), key_b.end(), key.begin());
+    // Wipe the intermediate decoded-hex bytes now that the key is in its own buffer.
+    foxtrot::detail::secure_wipe(key_b.data(), key_b.size());
+
+    // Lock the key buffer out of swap (best-effort) and wipe it on every exit path.
+    // KeyGuard's destructor runs whether run() returns normally or unwinds on a
+    // thrown CliError, so the 32-byte key never lingers after the operation.
+    struct KeyGuard {
+        std::array<std::uint8_t, 32>& k;
+        ~KeyGuard() {
+            ::munlock(k.data(), k.size());
+            foxtrot::detail::secure_wipe(k.data(), k.size());
+        }
+    } key_guard{key};
+    ::mlock(key.data(), key.size());  // best-effort; ignore failure
 
     std::vector<std::uint8_t> input = read_input(in_path);
     std::vector<std::uint8_t> output;

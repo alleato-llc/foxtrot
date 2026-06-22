@@ -48,6 +48,12 @@ def _unhex(s: str) -> bytes:
     return bytes.fromhex("".join(s.split()))
 
 
+def _wipe(buf: bytearray) -> None:
+    """Best-effort overwrite of a mutable secret buffer."""
+    for i in range(len(buf)):
+        buf[i] = 0
+
+
 def _read_input(path: str) -> bytes:
     if not path:
         return sys.stdin.buffer.read()
@@ -93,14 +99,19 @@ def _run(args: list[str]) -> bool:
     if not key_hex:
         raise _CliError("--key is required")
     try:
-        key = _unhex(key_hex)
+        # Hold the key in a mutable buffer so it can be wiped after use.
+        key = bytearray(_unhex(key_hex))
     except ValueError as e:
         raise _CliError(f"key: {e}")
     if len(key) != 32:
         raise _CliError(f"key must be 32 bytes, got {len(key)}")
 
     message = _read_input(in_path)
-    tag = poly1305.mac(key, message)
+    try:
+        tag = poly1305.mac(key, message)
+    finally:
+        # Best-effort wipe of the key buffer we own (see README on limitations).
+        _wipe(key)
 
     if not verify_hex:
         print(tag.hex())

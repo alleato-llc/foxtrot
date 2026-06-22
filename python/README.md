@@ -89,6 +89,17 @@ It prints the 16-byte tag as hex, or with `--verify <hex>` compares in constant 
 
 Both binaries accept `--help` and `--version`.
 
+## Secret memory
+
+Best-effort only. The CLIs (`foxtrot` and `signet`) decode `--key` into a `bytearray`
+and overwrite every byte to zero after the operation (in a `finally`); the library
+likewise zeros the transient one-time Poly1305 key and the XChaCha20 inner key after
+use. This is defense in depth, not a guarantee: CPython may keep other copies of the
+key (the immutable `--key` hex string and any `bytes` the public API copies it into
+cannot be wiped), and there is no memory locking (`mlock`), so the key may be paged to
+swap. For caller-owned keys passed into the library, wiping is the caller's
+responsibility.
+
 ## Install and run
 
 Requires Python 3.11 or newer; no third-party dependencies.

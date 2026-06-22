@@ -15,7 +15,10 @@
 #include <string_view>
 #include <vector>
 
+#include <sys/mman.h>
+
 #include "foxtrot/poly1305.hpp"
+#include "secure_wipe.hpp"
 
 namespace {
 
@@ -156,6 +159,19 @@ bool run(const std::vector<std::string>& args) {
         fail("key must be 32 bytes, got " + std::to_string(key_b.size()));
     std::array<std::uint8_t, 32> key{};
     std::copy(key_b.begin(), key_b.end(), key.begin());
+    // Wipe the intermediate decoded-hex bytes now that the key is in its own buffer.
+    foxtrot::detail::secure_wipe(key_b.data(), key_b.size());
+
+    // Lock the key buffer out of swap (best-effort) and wipe it on every exit path.
+    // KeyGuard's destructor runs on both normal return and CliError unwind.
+    struct KeyGuard {
+        std::array<std::uint8_t, 32>& k;
+        ~KeyGuard() {
+            ::munlock(k.data(), k.size());
+            foxtrot::detail::secure_wipe(k.data(), k.size());
+        }
+    } key_guard{key};
+    ::mlock(key.data(), key.size());  // best-effort; ignore failure
 
     std::vector<std::uint8_t> message = read_input(in_path);
     std::array<std::uint8_t, 16> tag = foxtrot::poly1305::mac(key, message);

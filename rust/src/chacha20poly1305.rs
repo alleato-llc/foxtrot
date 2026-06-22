@@ -29,6 +29,7 @@ use alloc::vec::Vec;
 
 use crate::chacha::{self, Rounds};
 use crate::poly1305;
+use crate::zeroize::wipe;
 
 /// Length of the authentication tag.
 pub const TAG_LEN: usize = 16;
@@ -140,10 +141,16 @@ pub fn seal_in_place(
     aad: &[u8],
     buf: &mut [u8],
 ) -> Result<[u8; TAG_LEN], Error> {
-    let (k, n, rounds) = resolve(variant, key, nonce).ok_or(Error::BadNonceLength)?;
-    let otk = poly_key(&k, &n, rounds);
+    let (mut k, n, rounds) = resolve(variant, key, nonce).ok_or(Error::BadNonceLength)?;
+    let mut otk = poly_key(&k, &n, rounds);
     chacha::apply(&k, 1, &n, rounds, buf);
-    Ok(compute_tag(&otk, aad, buf))
+    let tag = compute_tag(&otk, aad, buf);
+    // Wipe the transient derived secrets (the one-time Poly1305 key and, for
+    // XChaCha20, the HChaCha20 subkey held in `k`). Defense in depth; the
+    // caller-owned `key` is not touched.
+    wipe(&mut otk);
+    wipe(&mut k);
+    Ok(tag)
 }
 
 /// Verify and decrypt in place: `buf` holds the ciphertext on entry and, on
@@ -157,14 +164,23 @@ pub fn open_in_place(
     buf: &mut [u8],
     tag: &[u8],
 ) -> Result<(), Error> {
-    let (k, n, rounds) = resolve(variant, key, nonce).ok_or(Error::BadNonceLength)?;
-    let otk = poly_key(&k, &n, rounds);
+    let (mut k, n, rounds) = resolve(variant, key, nonce).ok_or(Error::BadNonceLength)?;
+    let mut otk = poly_key(&k, &n, rounds);
     let expected = compute_tag(&otk, aad, buf);
-    if !ct_eq(&expected, tag) {
-        return Err(Error::Auth);
+    let authentic = ct_eq(&expected, tag);
+    if authentic {
+        chacha::apply(&k, 1, &n, rounds, buf);
     }
-    chacha::apply(&k, 1, &n, rounds, buf);
-    Ok(())
+    // Wipe the transient derived secrets (the one-time Poly1305 key and, for
+    // XChaCha20, the HChaCha20 subkey held in `k`) on both the success and the
+    // auth-failure path. The caller-owned `key` is not touched.
+    wipe(&mut otk);
+    wipe(&mut k);
+    if authentic {
+        Ok(())
+    } else {
+        Err(Error::Auth)
+    }
 }
 
 /// Encrypt and authenticate: returns the ciphertext (same length as plaintext)
