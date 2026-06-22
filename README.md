@@ -18,7 +18,7 @@ extracted into its own repository.
 
 ## Ports
 
-The same implementation exists in three languages, each from-scratch and checked
+The same implementation exists in six languages, each from-scratch and checked
 against published test vectors. Each port ships both the `foxtrot` and `signet`
 command-line tools (see below):
 
@@ -33,6 +33,21 @@ command-line tools (see below):
 - `ts/` — a TypeScript package (`@foxtrot/ts`) for Node and the browser. The
   64-bit length encoding and Poly1305 arithmetic use `BigInt`. Run `npm install`
   then `npm test` from inside `ts/`.
+- `c/` — a C17 port, standard library only (no OpenSSL: the primitives are from
+  scratch). `make` builds `libfoxtrot.a` and the two CLIs; `make test` runs the
+  KAT suite. Run from inside `c/`.
+- `python/` — a pure-Python port (3.11+), standard library only. The `foxtrot` and
+  `signet` CLIs are console scripts. Run `python3 -m unittest discover -s tests`
+  from inside `python/`.
+- `zig/` — a Zig 0.16 port, standard library only. `zig build` produces the two
+  CLIs; run `zig build test` from inside `zig/`.
+- `web/` — a static [Astro](https://astro.build/) landing page with in-browser
+  encrypt/decrypt and Poly1305 MAC demos, running the Rust reference compiled to
+  WebAssembly. Run `npm install` then `npm run build` from inside `web/`.
+
+All ports are byte-for-byte cross-compatible. `scripts/crosstest.sh` builds every
+port's CLIs and checks that any port's output decrypts with every other port's
+(across all four variants), and that every port's `signet` agrees on the tag.
 
 ## CLI
 
@@ -48,7 +63,7 @@ bytes (48 hex chars) for `xchacha20`. `--variant` is one of `chacha8`, `chacha12
 `chacha20` (default), or `xchacha20`. `--aad` is optional, and `--in`/`--out`
 default to stdin/stdout. `encrypt` writes the ciphertext followed by the 16-byte
 authentication tag; `decrypt` expects that same layout. The framing and all four
-variants are identical across the three ports, so any port's output decrypts with
+variants are identical across all six ports, so any port's output decrypts with
 any other port's CLI.
 
 ```
@@ -60,6 +75,15 @@ go run ./cmd/foxtrot decrypt --key <hex> --nonce <hex> --in msg.fox --out msg   
 
 # TypeScript
 npm run foxtrot -- encrypt --key <hex> --nonce <hex> --in msg --out msg.fox     # from ts/
+
+# C  (make first)
+./foxtrot encrypt --key <hex> --nonce <hex> --in msg --out msg.fox              # from c/
+
+# Python
+python3 -m foxtrot.cli.foxtrot decrypt --key <hex> --nonce <hex> --in msg.fox   # from python/ (PYTHONPATH=src)
+
+# Zig  (zig build first)
+./zig-out/bin/foxtrot encrypt --key <hex> --nonce <hex> --in msg --out msg.fox  # from zig/
 ```
 
 A key and nonce must never be reused together for two different messages.
@@ -111,16 +135,17 @@ all four:
 - **chacha12 / chacha8** — the same construction over reduced-round ChaCha (12 or
   8 rounds). Faster, but with a smaller security margin. These are nonstandard and
   have no official test vectors: the Rust reference defines their canonical bytes,
-  and all three ports assert those same bytes as known-answer unit tests, so
+  and all six ports assert those same bytes as known-answer unit tests, so
   cross-port agreement is checked on every test run. That is still a weaker bar than
   the standard variants (nothing external validates the bytes), so prefer chacha20 or
   xchacha20 unless you specifically need the speed.
 
 ## Versioning and changelogs
 
-foxtrot is versioned per component: the Rust, Go, and TypeScript ports each carry
-their own [semantic version](https://semver.org/) and changelog, with cross-cutting
-work tracked in a Core changelog. See [VERSIONS.md](VERSIONS.md) for the master
+foxtrot is versioned per component: the Rust, Go, TypeScript, C, Python, and Zig
+ports and the web landing page each carry their own
+[semantic version](https://semver.org/) and changelog, with cross-cutting work
+tracked in a Core changelog. See [VERSIONS.md](VERSIONS.md) for the master
 table and the routing rule, and [CLAUDE.md](CLAUDE.md) for repo conventions.
 
 ## License

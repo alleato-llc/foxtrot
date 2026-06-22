@@ -1,0 +1,19 @@
+{
+  "name": "foxtrot-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview",
+    "build:wasm": "cd ../rust/wasm && wasm-pack build --target web --out-dir pkg-web && cd ../../web && cp ../rust/wasm/pkg-web/foxtrot_wasm.js ../rust/wasm/pkg-web/foxtrot_wasm.d.ts ../rust/wasm/pkg-web/foxtrot_wasm_bg.wasm ../rust/wasm/pkg-web/foxtrot_wasm_bg.wasm.d.ts src/wasm/"
+  },
+  "dependencies": {
+    "@astrojs/preact": "^4.0.0",
+    "astro": "^5.0.0",
+    "preact": "^10.25.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0"
+  }
+}

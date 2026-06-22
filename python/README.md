@@ -1,0 +1,111 @@
+# foxtrot (Python)
+
+A from-scratch ChaCha-Poly1305 AEAD family in pure Python, standard library only.
+This is the Python port of the foxtrot reference (Rust); it is byte-for-byte
+cross-compatible with the Rust, Go, and TypeScript ports.
+
+> Educational and unaudited. Verified against published test vectors (RFC 8439 for
+> ChaCha20-Poly1305, draft-irtf-cfrg-xchacha-03 for XChaCha20/HChaCha20) plus
+> cross-port known-answer tests for the reduced-round variants, but not audited. For
+> real use, prefer an audited library.
+
+## What it is
+
+The AEAD is the integrated RFC style: the cipher mints a fresh one-time Poly1305 key
+per message from keystream block 0, encrypts the data from block 1 on, and
+authenticates the associated data and ciphertext together
+(`aad || pad16 || ciphertext || pad16 || len(aad) || len(ciphertext)`). The tag
+comparison is constant-time (`hmac.compare_digest`).
+
+The from-scratch primitives:
+
+- `foxtrot.chacha` — ChaCha block / apply (8, 12, 20 rounds) and HChaCha20.
+- `foxtrot.poly1305` — Poly1305 one-time MAC (five 26-bit limbs).
+- `foxtrot.chacha20poly1305` — the AEAD over four variants.
+
+## Variants
+
+The AEAD is selected by a `Variant`. The integer values are the cross-port variant
+indices and must not change:
+
+- `Variant.CHACHA8_POLY1305` (0) — 8-round ChaCha, 12-byte nonce. Nonstandard, no
+  official vectors.
+- `Variant.CHACHA12_POLY1305` (1) — 12-round ChaCha, 12-byte nonce. Nonstandard, no
+  official vectors.
+- `Variant.CHACHA20_POLY1305` (2) — the standard (RFC 8439), 12-byte nonce.
+- `Variant.XCHACHA20_POLY1305` (3) — extended-nonce, 24-byte nonce; standard,
+  draft-verified.
+
+The variant only changes how the ChaCha keystream is produced; Poly1305, the tag
+computation, and the framing are identical for all four. The reduced-round ChaCha8/12
+variants have smaller security margins and no official test vectors. Do not use them
+as a default.
+
+A wrong nonce length for the variant raises `NonceSizeError`, never a crash.
+
+## Library usage
+
+```python
+import foxtrot
+
+key = bytes(32)               # use a real random key
+nonce = bytes(12)             # 24 bytes for XChaCha20; never reuse with a key
+aad = b"header"
+
+ct, tag = foxtrot.seal(foxtrot.Variant.CHACHA20_POLY1305, key, nonce, aad, b"hello")
+pt = foxtrot.open(foxtrot.Variant.CHACHA20_POLY1305, key, nonce, aad, ct, tag)
+```
+
+`seal` / `open` allocate and return new bytes. `seal_in_place` / `open_in_place`
+operate on a `bytearray` in place. `open` and `open_in_place` raise `AuthError` on a
+failed tag check and emit no plaintext.
+
+Poly1305 is a ONE-TIME MAC: each key authenticates exactly one message, and reuse is
+a complete break. The AEAD handles this by deriving a fresh key per message; if you
+use `foxtrot.poly1305` directly, that invariant is yours to keep.
+
+## The CLIs
+
+`foxtrot` is the AEAD tool:
+
+```
+foxtrot <encrypt|decrypt> --key <hex> --nonce <hex> [--variant <name>] [--aad <hex>] [--in <path>] [--out <path>]
+```
+
+`--variant` is `chacha8|chacha12|chacha20|xchacha20` (default `chacha20`). `--key` is
+32 bytes (64 hex chars), `--nonce` is 12 bytes (24 hex chars), or 24 bytes for
+xchacha20. `encrypt` writes the ciphertext followed by the 16-byte tag, and `decrypt`
+expects the same. This framing is a cross-port contract: any port's output decrypts
+with any other port's CLI.
+
+`signet` is the Poly1305 one-time MAC tool:
+
+```
+signet --key <hex> [--in <path>] [--verify <hex>]
+```
+
+It prints the 16-byte tag as hex, or with `--verify <hex>` compares in constant time
+(exit 0 on match, 1 on mismatch). Poly1305 is a one-time MAC, not a hash function.
+
+Both binaries accept `--help` and `--version`.
+
+## Install and run
+
+Requires Python 3.11 or newer; no third-party dependencies.
+
+```
+pip install -e .         # installs the foxtrot and signet console scripts
+```
+
+To run from a checkout without installing, set `PYTHONPATH=src`.
+
+## Tests
+
+The suite uses the standard library `unittest`, so it runs with zero third-party
+dependencies:
+
+```
+python3 -m unittest discover -s tests -v
+```
+
+pytest also discovers the same tests (`pip install -e ".[dev]"` then `pytest`).

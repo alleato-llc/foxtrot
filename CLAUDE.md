@@ -2,7 +2,7 @@
 
 This is the foxtrot repo: a from-scratch ChaCha-Poly1305 AEAD family, with its
 ChaCha stream cipher (8/12/20 rounds, plus HChaCha20 for XChaCha20) and Poly1305
-one-time MAC, implemented in three languages that are byte-for-byte
+one-time MAC, implemented in six languages that are byte-for-byte
 cross-compatible. It began as the ChaCha20-Poly1305 modules of the
 [dorado](https://github.com/alleato-llc/dorado) project and was extracted into its
 own repository; dorado stays Threefish-based and no longer ships these primitives.
@@ -20,12 +20,34 @@ own repository; dorado stays Threefish-based and no longer ships these primitive
   from-scratch primitives, same framing. The 64-bit length encoding and Poly1305
   arithmetic use `BigInt`. The `foxtrot` and `signet` CLIs are `src/cli/*.ts`, run
   with `tsx`. Run npm from inside `ts/`.
+- `c/` — a C17 port, standard library only (no OpenSSL, no third-party crypto:
+  the primitives are all from scratch). Builds `libfoxtrot.a` and the `foxtrot` and
+  `signet` CLIs via `make`; `make test` runs an assert-based KAT runner and
+  `make freestanding` proves the primitives build with `-ffreestanding`. Public
+  headers in `include/foxtrot/`. Run make from inside `c/`.
+- `python/` — a pure-Python port (3.11+), standard library only. The package is
+  `foxtrot` under `src/`; the `foxtrot` and `signet` CLIs are `foxtrot.cli.*` console
+  scripts. Tests run under stdlib `unittest` with zero dependencies. Run from inside
+  `python/`.
+- `zig/` — a Zig 0.16 port, standard library only (the cipher is from scratch, not
+  `std.crypto`). `build.zig` exposes a `foxtrot` module, builds the `foxtrot` and
+  `signet` CLIs, wires `zig build test`, and a `zig build freestanding` target for
+  the bare-metal primitives. Run zig from inside `zig/`.
+- `web/` — the landing page: a static [Astro](https://astro.build/) site (Preact
+  theme toggle) advertising foxtrot, with in-browser encrypt/decrypt and Poly1305
+  MAC demos. The demos run the Rust reference compiled to WebAssembly (the
+  `rust/wasm` crate; vendored into `web/src/wasm/`, regenerated with
+  `npm run build:wasm`), so the demo output is byte-identical to the CLIs. Run npm
+  from inside `web/`. See [web/CLAUDE.md](web/CLAUDE.md).
 
 The Rust implementation is the reference and the baseline for vectors. Each port is
 verified against published test vectors (RFC 8439 for ChaCha20-Poly1305, the
 `draft-irtf-cfrg-xchacha-03` vectors for XChaCha20/HChaCha20) plus cross-port
 known-answer tests for the reduced-round variants, and the CLIs produce
-byte-identical output that decrypts across all three.
+byte-identical output that decrypts across all six. `scripts/crosstest.sh` is the
+executable proof: it builds every port's CLIs and checks that any port's output
+decrypts with every other port's, across all four variants, and that every port's
+`signet` agrees on the tag. Run it after touching any port or the framing.
 
 ## What it is
 
@@ -66,11 +88,12 @@ Validation status, which matters when touching this code:
   committed test, not a manual check. This is still a weaker bar than the standard
   variants (no external authority validates the bytes). Do not present them as
   standard, and do not make a reduced-round variant the default. If you change the
-  cipher, regenerate the KATs and update all three ports together.
+  cipher, regenerate the KATs and update all six ports together.
 
 HChaCha20 is always 20 rounds (the "20" in the name); do not parameterize its round
 count. The four variants and the output framing must stay byte-identical across the
-three ports - this is verified by cross-decrypting each port's output.
+six ports - this is verified by cross-decrypting each port's output
+(`scripts/crosstest.sh`).
 
 ## The CLIs
 
@@ -89,7 +112,7 @@ nonce is 12 bytes, or 24 for `xchacha20`.
 optional, and `--in`/`--out` default to stdin/stdout. The **output framing is a
 cross-port contract**: `encrypt` writes the ciphertext followed by the 16-byte tag,
 and `decrypt` expects the same, so any port's output decrypts with any other port's
-CLI. Do not change the framing in one port without changing all three.
+CLI. Do not change the framing in one port without changing all six.
 
 `signet` is the Poly1305 one-time MAC tool:
 
@@ -104,7 +127,9 @@ text warns about this; do not reframe `signet` as a general-purpose hashing tool
 
 Both binaries accept `--help` and `--version`. In Rust they are gated on the
 default-on `cli` feature; in Go they are `cmd/foxtrot` and `cmd/signet`; in TS they
-are `src/cli/*.ts`, run with `tsx` and exposed as package bins.
+are `src/cli/*.ts`, run with `tsx` and exposed as package bins; in C they are the
+`foxtrot`/`signet` binaries from `make`; in Python they are the `foxtrot.cli.*`
+console scripts; in Zig they are built by `zig build` into `zig-out/bin/`.
 
 ## How to verify
 
@@ -113,9 +138,17 @@ are `src/cli/*.ts`, run with `tsx` and exposed as package bins.
   binary).
 - Go: `go test ./...` and `go vet ./...` from `go/`.
 - TypeScript: `npm test` and `npm run typecheck` from `ts/` (run `npm install` first).
+- C: `make test` from `c/` (and `make freestanding` to prove the primitives build
+  with no hosted runtime).
+- Python: `python3 -m unittest discover -s tests` from `python/` (zero dependencies;
+  set `PYTHONPATH=src` or install with `pip install -e .`).
+- Zig: `zig build test` from `zig/` (and `zig build freestanding`).
+- All ports together: `scripts/crosstest.sh` from the repo root builds every port's
+  CLIs and checks cross-decryption and `signet` tag agreement across all six.
 
-When changing an algorithm or the AEAD framing, keep `rust/`, `go/`, and `ts/` in
-sync or cross-compatibility breaks. That property is the point of having three ports.
+When changing an algorithm or the AEAD framing, keep all six ports in sync or
+cross-compatibility breaks. That property is the point of having six ports; run
+`scripts/crosstest.sh` to confirm it still holds.
 
 ## Conventions
 
@@ -131,5 +164,5 @@ sync or cross-compatibility breaks. That property is the point of having three p
   per-component (see [VERSIONS.md](VERSIONS.md)): a change to a single port goes in
   that port's `<port>/CHANGELOG.md`; a project-wide doc or a cross-port decision goes
   in the top-level `CHANGELOG.md` (Core). A change to the AEAD output framing is a
-  coordinated change across all three ports, recorded in Core and each port's log.
+  coordinated change across all six ports, recorded in Core and each port's log.
   Add the bullet under Added / Changed / Fixed / Removed in the same commit or PR.

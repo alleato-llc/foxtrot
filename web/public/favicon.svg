@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="foxtrot">
+  <rect width="64" height="64" rx="13" fill="#171312" />
+  <!-- a stylized fox face: orange head, white cheeks, dark ears and nose -->
+  <path d="M14 18 L 24 30 L 14 34 Z" fill="#2c2422" />
+  <path d="M50 18 L 40 30 L 50 34 Z" fill="#2c2422" />
+  <path d="M32 50 L 14 22 C 22 18, 42 18, 50 22 Z" fill="#d2602a" />
+  <path d="M32 50 L 22 32 C 27 35, 37 35, 42 32 Z" fill="#f4ede4" />
+  <circle cx="25" cy="31" r="2.4" fill="#171312" />
+  <circle cx="39" cy="31" r="2.4" fill="#171312" />
+  <path d="M32 44 L 29 39 L 35 39 Z" fill="#171312" />
+</svg>

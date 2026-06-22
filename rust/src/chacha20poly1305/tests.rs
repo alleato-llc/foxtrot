@@ -198,3 +198,27 @@ fn in_place_matches_the_allocating_forms() {
         Err(Error::Auth)
     );
 }
+
+#[test]
+fn empty_plaintext_and_aad_round_trips() {
+    // Edge case: a zero-length message with empty AAD still authenticates (the tag
+    // covers only the padded lengths). The ciphertext is empty; the tag is 16 bytes.
+    let key = [0x77u8; 32];
+    for variant in [
+        Variant::ChaCha8Poly1305,
+        Variant::ChaCha12Poly1305,
+        Variant::ChaCha20Poly1305,
+        Variant::XChaCha20Poly1305,
+    ] {
+        let nonce = vec![0x88u8; variant.nonce_len()];
+        let (ct, tag) = seal(variant, &key, &nonce, b"", b"").unwrap();
+        assert!(ct.is_empty(), "{variant:?}: ciphertext should be empty");
+        assert_eq!(tag.len(), TAG_LEN);
+        let pt = open(variant, &key, &nonce, b"", &ct, &tag).unwrap();
+        assert!(pt.is_empty(), "{variant:?}: round-trip should yield empty plaintext");
+        // A flipped tag byte is still rejected for an empty message.
+        let mut bad = tag;
+        bad[0] ^= 1;
+        assert_eq!(open(variant, &key, &nonce, b"", &ct, &bad), Err(Error::Auth));
+    }
+}

@@ -207,6 +207,23 @@ describe("every variant", () => {
     }
   });
 
+  it("empty plaintext and aad round-trip for every variant", () => {
+    // Edge case: a zero-length message with empty AAD still authenticates (the tag
+    // covers only the padded lengths). The ciphertext is empty; the tag is 16 bytes.
+    const key = new Uint8Array(32).fill(0x77);
+    const empty = new Uint8Array(0);
+    for (const v of ["chacha8", "chacha12", "chacha20", "xchacha20"] as Variant[]) {
+      const nonce = new Uint8Array(nonceLen(v)).fill(0x88);
+      const [ct, tag] = seal(v, key, nonce, empty, empty);
+      expect(ct.length).toBe(0);
+      expect(tag.length).toBe(16);
+      expect(open(v, key, nonce, empty, ct, tag).length).toBe(0);
+      const bad = tag.slice();
+      bad[0] ^= 1;
+      expect(() => open(v, key, nonce, empty, ct, bad)).toThrow();
+    }
+  });
+
   it("rejects the wrong nonce length", () => {
     const key = new Uint8Array(32);
     expect(() => seal("chacha20", key, new Uint8Array(24), new Uint8Array(0), utf8("x"))).toThrow();
