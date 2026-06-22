@@ -7,6 +7,14 @@ demo). Cross-cutting changes live in the [Core CHANGELOG](../CHANGELOG.md);
 
 ## [Unreleased]
 
+### Changed
+
+- Updated the copy for the full set of nine ports (Rust, Go, C, C++, Zig, Java,
+  Python, Haskell, TypeScript): the hero lead, meta description, tool cards, the
+  "One AEAD, nine ports" implementations table, and the verification and build
+  sections. The table dropped the redundant "AEAD surface" column to stay readable
+  at ten rows.
+
 ## [0.1.0]
 
 ### Added
