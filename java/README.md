@@ -1,0 +1,97 @@
+# foxtrot (Java)
+
+A from-scratch ChaCha-Poly1305 AEAD family in Java, byte-for-byte compatible with
+the other foxtrot ports (Rust, Go, TypeScript, C, Python, Zig). The Rust port is
+the reference; this port is verified against the same published test vectors plus
+the cross-port known-answer tests.
+
+> Educational and unaudited. Verified against published test vectors, but not
+> audited. For real use, prefer an audited library.
+
+## What it is
+
+- `ChaCha` - the ChaCha stream cipher (8, 12, or 20 rounds) plus HChaCha20 for the
+  XChaCha20 subkey derivation. A pure ARX design with no lookup tables.
+- `Poly1305` - the Poly1305 one-time MAC, five 26-bit limbs, modulo 2^130-5.
+- `ChaChaPoly1305` - the integrated RFC-style AEAD: the cipher mints a fresh
+  one-time Poly1305 key per message from keystream block 0, encrypts from block 1,
+  and authenticates `aad || pad16 || ciphertext || pad16 || len(aad) || len(ct)`.
+  Tag comparison on open is constant-time (`MessageDigest.isEqual`).
+
+Standard library only: there is no third-party runtime dependency. The words of
+ChaCha are held in `int` and rely on two's-complement wrapping for `+`, `^`, and
+`Integer.rotateLeft`; masking to `long` happens only on little-endian load/store and
+the Poly1305 limb multiplies.
+
+### Variants
+
+Select a variant with `ChaChaPoly1305.Variant`, in cross-port order:
+
+| Variant              | Rounds | Nonce | Status                                  |
+| -------------------- | ------ | ----- | --------------------------------------- |
+| `CHACHA8_POLY1305`   | 8      | 12    | nonstandard, no official vectors        |
+| `CHACHA12_POLY1305`  | 12     | 12    | nonstandard, no official vectors        |
+| `CHACHA20_POLY1305`  | 20     | 12    | standard, RFC 8439                       |
+| `XCHACHA20_POLY1305` | 20     | 24    | extended-nonce, draft-irtf-cfrg-xchacha |
+
+The variant only changes how the ChaCha keystream is produced; Poly1305, the tag,
+and the framing are identical for all four. The reduced-round ChaCha8/12 variants
+have smaller security margins and no official test vectors; they are never the
+default. A wrong nonce length for the variant throws `IllegalArgumentException`,
+never a crash.
+
+## Library use
+
+```java
+import com.alleato.foxtrot.ChaChaPoly1305;
+import com.alleato.foxtrot.ChaChaPoly1305.Variant;
+
+byte[] sealed = ChaChaPoly1305.seal(Variant.CHACHA20_POLY1305, key, nonce, aad, plaintext);
+// sealed is ciphertext followed by the 16-byte tag
+byte[] plaintext = ChaChaPoly1305.open(Variant.CHACHA20_POLY1305, key, nonce, aad, sealed);
+// throws AuthenticationException on a bad tag
+```
+
+`sealInPlace` / `openInPlace` operate on a caller-owned buffer and return / take the
+tag separately.
+
+## CLIs
+
+Two command-line tools share the surface of the other ports.
+
+`foxtrot` is the AEAD tool:
+
+```
+foxtrot <encrypt|decrypt> --key <hex> --nonce <hex> [--variant <name>] [--aad <hex>] [--in <path>] [--out <path>]
+```
+
+`encrypt` writes the ciphertext followed by the 16-byte tag; `decrypt` expects the
+same. This framing is a cross-port contract: any port's output decrypts with any
+other port's CLI.
+
+`signet` is the Poly1305 one-time MAC tool:
+
+```
+signet --key <hex> [--in <path>] [--verify <hex>]
+```
+
+It prints the 16-byte tag as hex, or with `--verify <hex>` compares in constant time
+(exit 0 on match, 1 on mismatch). Poly1305 is a ONE-TIME MAC: each key authenticates
+exactly one message, and reuse is a complete break. Prefer the AEAD, which derives a
+fresh one-time key per message.
+
+## Build and test
+
+Java 21+ and Gradle.
+
+```
+gradle test            # run the test suite
+gradle build           # also produces build/libs/foxtrot.jar and build/libs/signet.jar
+```
+
+Run the CLIs:
+
+```
+java -jar build/libs/foxtrot.jar encrypt --key <hex> --nonce <hex> [...]
+java -jar build/libs/signet.jar --key <hex> [--in <path>] [--verify <hex>]
+```

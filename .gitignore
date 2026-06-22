@@ -39,3 +39,18 @@ npm-debug.log*
 # Zig port (zig/) build artifacts.
 /zig/.zig-cache/
 /zig/zig-out/
+
+# Java port (java/) build artifacts. The Gradle wrapper is not committed (gradle is
+# invoked directly).
+/java/build/
+/java/.gradle/
+/java/bin/
+
+# C++ port (cpp/) build artifacts.
+/cpp/build/
+/cpp/.cache/
+
+# Haskell port (haskell/) build artifacts.
+/haskell/dist-newstyle/
+*.hi
+*.o

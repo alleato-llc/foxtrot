@@ -1,0 +1,50 @@
+cabal-version:      2.4
+name:               foxtrot
+version:            0.1.0
+synopsis:           From-scratch ChaCha-Poly1305 AEAD family (Haskell port).
+description:        Haskell port of the foxtrot reference (Rust): a from-scratch
+                    ChaCha stream cipher (8/12/20 rounds, plus HChaCha20 for
+                    XChaCha20) and Poly1305 one-time MAC, composed into the
+                    ChaCha-Poly1305 AEAD family in four variants. Byte-for-byte
+                    cross-compatible with the other ports. Standard library only
+                    (base + bytestring); no third-party crypto. Educational and
+                    unaudited.
+license:            MIT
+build-type:         Simple
+
+common warnings
+    ghc-options: -Wall -O2
+
+library
+    import:           warnings
+    hs-source-dirs:   src
+    exposed-modules:  Foxtrot.ChaCha
+                      Foxtrot.Poly1305
+                      Foxtrot.ChaChaPoly1305
+    build-depends:    base >=4 && <5,
+                      bytestring
+    default-language: GHC2021
+
+executable foxtrot
+    import:           warnings
+    hs-source-dirs:   app/foxtrot
+    main-is:          Main.hs
+    build-depends:    base, bytestring, foxtrot
+    default-language: GHC2021
+
+executable signet
+    import:           warnings
+    hs-source-dirs:   app/signet
+    main-is:          Main.hs
+    build-depends:    base, bytestring, foxtrot
+    default-language: GHC2021
+
+test-suite foxtrot-test
+    import:           warnings
+    type:             exitcode-stdio-1.0
+    hs-source-dirs:   test
+    main-is:          Spec.hs
+    build-depends:    base,
+                      bytestring,
+                      foxtrot
+    default-language: GHC2021

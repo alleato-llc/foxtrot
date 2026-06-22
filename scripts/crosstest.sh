@@ -12,12 +12,15 @@
 #   PORTS="rust go c" scripts/crosstest.sh   # a subset (skip slow/unavailable ones)
 #
 # Requirements (only for the ports you run): rust+cargo, go, node+npm (ts), cc (c),
-# python3 (python), zig. Missing toolchains for a requested port are a failure;
-# subset with PORTS=... to skip.
+# python3 (python), zig, java+gradle (java), cmake+clang++ (cpp), ghc+cabal (haskell).
+# Missing toolchains for a requested port are a failure; subset with PORTS=... to skip.
 set -u
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PORTS="${PORTS:-rust go ts c python zig}"
+PORTS="${PORTS:-rust go ts c python zig java cpp haskell}"
+
+# Resolved at build time for the ports that need it.
+HS_DIR="$ROOT/haskell"
 
 KEY=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
 N12=000000000000000000000000
@@ -59,6 +62,18 @@ build() {
   if has ts; then
     [ -d "$ROOT/ts/node_modules" ] || ( cd "$ROOT/ts" && npm install --silent ) || { echo "ts npm install failed"; exit 2; }
   fi
+  if has java; then
+    ( cd "$ROOT/java" && gradle --quiet build ) || { echo "java build failed"; exit 2; }
+  fi
+  if has cpp; then
+    cmake -S "$ROOT/cpp" -B "$ROOT/cpp/build" -DCMAKE_CXX_COMPILER="$(command -v clang++)" >/dev/null \
+      && cmake --build "$ROOT/cpp/build" >/dev/null || { echo "cpp build failed"; exit 2; }
+  fi
+  if has haskell; then
+    ( cd "$HS_DIR" && cabal build all ) >/dev/null 2>&1 || { echo "haskell build failed"; exit 2; }
+    HS_FOXTROT="$(cd "$HS_DIR" && cabal list-bin foxtrot 2>/dev/null)"
+    HS_SIGNET="$(cd "$HS_DIR" && cabal list-bin signet 2>/dev/null)"
+  fi
   # python needs no build.
 }
 
@@ -72,6 +87,9 @@ run_tool() {
     zig)    "$ROOT/zig/zig-out/bin/$tool" "$@" ;;
     python) PYTHONPATH="$ROOT/python/src" python3 -m "foxtrot.cli.$tool" "$@" ;;
     ts)     ( cd "$ROOT/ts" && npx --no-install tsx "src/cli/$tool.ts" "$@" ) ;;
+    java)   java -jar "$ROOT/java/build/libs/$tool.jar" "$@" ;;
+    cpp)    "$ROOT/cpp/build/$tool" "$@" ;;
+    haskell) if [ "$tool" = foxtrot ]; then "$HS_FOXTROT" "$@"; else "$HS_SIGNET" "$@"; fi ;;
     *) echo "unknown port $port" >&2; return 2 ;;
   esac
 }

@@ -18,7 +18,7 @@ extracted into its own repository.
 
 ## Ports
 
-The same implementation exists in six languages, each from-scratch and checked
+The same implementation exists in nine languages, each from-scratch and checked
 against published test vectors. Each port ships both the `foxtrot` and `signet`
 command-line tools (see below):
 
@@ -41,6 +41,13 @@ command-line tools (see below):
   from inside `python/`.
 - `zig/` — a Zig 0.16 port, standard library only. `zig build` produces the two
   CLIs; run `zig build test` from inside `zig/`.
+- `java/` — a Java port (Gradle, package `com.alleato.foxtrot`), no runtime
+  dependencies. `gradle build` produces runnable `foxtrot.jar` / `signet.jar`; run
+  `gradle test` (JUnit5) from inside `java/`.
+- `cpp/` — a C++23 port (CMake), standard library only. `cmake -S cpp -B cpp/build
+  && cmake --build cpp/build` builds the two CLIs; run `ctest --test-dir cpp/build`.
+- `haskell/` — a Haskell port (cabal, GHC2021), `base` + `bytestring` only. `cabal
+  build all` builds the two executables; run `cabal test` from inside `haskell/`.
 - `web/` — a static [Astro](https://astro.build/) landing page with in-browser
   encrypt/decrypt and Poly1305 MAC demos, running the Rust reference compiled to
   WebAssembly. Run `npm install` then `npm run build` from inside `web/`.
@@ -63,7 +70,7 @@ bytes (48 hex chars) for `xchacha20`. `--variant` is one of `chacha8`, `chacha12
 `chacha20` (default), or `xchacha20`. `--aad` is optional, and `--in`/`--out`
 default to stdin/stdout. `encrypt` writes the ciphertext followed by the 16-byte
 authentication tag; `decrypt` expects that same layout. The framing and all four
-variants are identical across all six ports, so any port's output decrypts with
+variants are identical across all nine ports, so any port's output decrypts with
 any other port's CLI.
 
 ```
@@ -84,6 +91,15 @@ python3 -m foxtrot.cli.foxtrot decrypt --key <hex> --nonce <hex> --in msg.fox   
 
 # Zig  (zig build first)
 ./zig-out/bin/foxtrot encrypt --key <hex> --nonce <hex> --in msg --out msg.fox  # from zig/
+
+# Java  (gradle build first)
+java -jar build/libs/foxtrot.jar decrypt --key <hex> --nonce <hex> --in msg.fox # from java/
+
+# C++  (cmake --build cpp/build first)
+cpp/build/foxtrot encrypt --key <hex> --nonce <hex> --in msg --out msg.fox
+
+# Haskell
+cabal run -v0 foxtrot -- decrypt --key <hex> --nonce <hex> --in msg.fox         # from haskell/
 ```
 
 A key and nonce must never be reused together for two different messages.
@@ -135,15 +151,15 @@ all four:
 - **chacha12 / chacha8** — the same construction over reduced-round ChaCha (12 or
   8 rounds). Faster, but with a smaller security margin. These are nonstandard and
   have no official test vectors: the Rust reference defines their canonical bytes,
-  and all six ports assert those same bytes as known-answer unit tests, so
+  and all nine ports assert those same bytes as known-answer unit tests, so
   cross-port agreement is checked on every test run. That is still a weaker bar than
   the standard variants (nothing external validates the bytes), so prefer chacha20 or
   xchacha20 unless you specifically need the speed.
 
 ## Versioning and changelogs
 
-foxtrot is versioned per component: the Rust, Go, TypeScript, C, Python, and Zig
-ports and the web landing page each carry their own
+foxtrot is versioned per component: the Rust, Go, TypeScript, C, Python, Zig, Java,
+C++, and Haskell ports and the web landing page each carry their own
 [semantic version](https://semver.org/) and changelog, with cross-cutting work
 tracked in a Core changelog. See [VERSIONS.md](VERSIONS.md) for the master
 table and the routing rule, and [CLAUDE.md](CLAUDE.md) for repo conventions.
