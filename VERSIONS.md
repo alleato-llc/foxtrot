@@ -20,6 +20,9 @@ agree on).
 | C port | 0.1.0 | [c/CHANGELOG.md](c/CHANGELOG.md) | `c/` |
 | Python port | 0.1.0 | [python/CHANGELOG.md](python/CHANGELOG.md) | `python/` |
 | Zig port | 0.1.0 | [zig/CHANGELOG.md](zig/CHANGELOG.md) | `zig/` |
+| Java port | 0.1.0 | [java/CHANGELOG.md](java/CHANGELOG.md) | `java/` |
+| C++ port | 0.1.0 | [cpp/CHANGELOG.md](cpp/CHANGELOG.md) | `cpp/` |
+| Haskell port | 0.1.0 | [haskell/CHANGELOG.md](haskell/CHANGELOG.md) | `haskell/` |
 | Web landing page | 0.1.0 | [web/CHANGELOG.md](web/CHANGELOG.md) | `web/` (the Astro site and its `rust/wasm` demo build) |
 
 All components are at `0.1.0` and unreleased (no dated release has been cut yet);

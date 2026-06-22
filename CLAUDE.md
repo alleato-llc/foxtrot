@@ -2,7 +2,7 @@
 
 This is the foxtrot repo: a from-scratch ChaCha-Poly1305 AEAD family, with its
 ChaCha stream cipher (8/12/20 rounds, plus HChaCha20 for XChaCha20) and Poly1305
-one-time MAC, implemented in six languages that are byte-for-byte
+one-time MAC, implemented in nine languages that are byte-for-byte
 cross-compatible. It began as the ChaCha20-Poly1305 modules of the
 [dorado](https://github.com/alleato-llc/dorado) project and was extracted into its
 own repository; dorado stays Threefish-based and no longer ships these primitives.
@@ -33,6 +33,18 @@ own repository; dorado stays Threefish-based and no longer ships these primitive
   `std.crypto`). `build.zig` exposes a `foxtrot` module, builds the `foxtrot` and
   `signet` CLIs, wires `zig build test`, and a `zig build freestanding` target for
   the bare-metal primitives. Run zig from inside `zig/`.
+- `java/` — a Java port (Gradle, `release 21`, package `com.alleato.foxtrot`),
+  standard library only, no runtime dependencies. `gradle build` produces runnable
+  `build/libs/foxtrot.jar` and `build/libs/signet.jar`; `gradle test` runs JUnit5.
+  32-bit ARX uses `int` two's-complement wrapping. Run gradle from inside `java/`.
+- `cpp/` — a C++23 port (CMake), standard library only. `cmake -S cpp -B cpp/build`
+  then `cmake --build cpp/build` builds `libfoxtrot`, the `foxtrot`/`signet` binaries,
+  and a `ctest` target. Uses `std::span`/`std::expected`/`std::rotl`; needs a
+  C++23 libc++ (build with Homebrew `clang++`). Run cmake from inside the repo.
+- `haskell/` — a Haskell port (cabal, GHC2021), `base` + `bytestring` only. `cabal
+  build all` builds the library and the `foxtrot`/`signet` executables; `cabal test`
+  runs the suite. `Word32`/`Word64` give wrapping ARX directly. Run cabal from
+  inside `haskell/`.
 - `web/` — the landing page: a static [Astro](https://astro.build/) site (Preact
   theme toggle) advertising foxtrot, with in-browser encrypt/decrypt and Poly1305
   MAC demos. The demos run the Rust reference compiled to WebAssembly (the
@@ -44,7 +56,7 @@ The Rust implementation is the reference and the baseline for vectors. Each port
 verified against published test vectors (RFC 8439 for ChaCha20-Poly1305, the
 `draft-irtf-cfrg-xchacha-03` vectors for XChaCha20/HChaCha20) plus cross-port
 known-answer tests for the reduced-round variants, and the CLIs produce
-byte-identical output that decrypts across all six. `scripts/crosstest.sh` is the
+byte-identical output that decrypts across all nine. `scripts/crosstest.sh` is the
 executable proof: it builds every port's CLIs and checks that any port's output
 decrypts with every other port's, across all four variants, and that every port's
 `signet` agrees on the tag. Run it after touching any port or the framing.
@@ -88,11 +100,11 @@ Validation status, which matters when touching this code:
   committed test, not a manual check. This is still a weaker bar than the standard
   variants (no external authority validates the bytes). Do not present them as
   standard, and do not make a reduced-round variant the default. If you change the
-  cipher, regenerate the KATs and update all six ports together.
+  cipher, regenerate the KATs and update all nine ports together.
 
 HChaCha20 is always 20 rounds (the "20" in the name); do not parameterize its round
 count. The four variants and the output framing must stay byte-identical across the
-six ports - this is verified by cross-decrypting each port's output
+nine ports - this is verified by cross-decrypting each port's output
 (`scripts/crosstest.sh`).
 
 ## The CLIs
@@ -112,7 +124,7 @@ nonce is 12 bytes, or 24 for `xchacha20`.
 optional, and `--in`/`--out` default to stdin/stdout. The **output framing is a
 cross-port contract**: `encrypt` writes the ciphertext followed by the 16-byte tag,
 and `decrypt` expects the same, so any port's output decrypts with any other port's
-CLI. Do not change the framing in one port without changing all six.
+CLI. Do not change the framing in one port without changing all nine.
 
 `signet` is the Poly1305 one-time MAC tool:
 
@@ -144,10 +156,10 @@ console scripts; in Zig they are built by `zig build` into `zig-out/bin/`.
   set `PYTHONPATH=src` or install with `pip install -e .`).
 - Zig: `zig build test` from `zig/` (and `zig build freestanding`).
 - All ports together: `scripts/crosstest.sh` from the repo root builds every port's
-  CLIs and checks cross-decryption and `signet` tag agreement across all six.
+  CLIs and checks cross-decryption and `signet` tag agreement across all nine.
 
-When changing an algorithm or the AEAD framing, keep all six ports in sync or
-cross-compatibility breaks. That property is the point of having six ports; run
+When changing an algorithm or the AEAD framing, keep all nine ports in sync or
+cross-compatibility breaks. That property is the point of having nine ports; run
 `scripts/crosstest.sh` to confirm it still holds.
 
 ## Conventions
@@ -164,5 +176,5 @@ cross-compatibility breaks. That property is the point of having six ports; run
   per-component (see [VERSIONS.md](VERSIONS.md)): a change to a single port goes in
   that port's `<port>/CHANGELOG.md`; a project-wide doc or a cross-port decision goes
   in the top-level `CHANGELOG.md` (Core). A change to the AEAD output framing is a
-  coordinated change across all six ports, recorded in Core and each port's log.
+  coordinated change across all nine ports, recorded in Core and each port's log.
   Add the bullet under Added / Changed / Fixed / Removed in the same commit or PR.

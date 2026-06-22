@@ -19,6 +19,13 @@ and in every port's changelog. Add the bullet under Added / Changed / Fixed / Re
 
 ### Added
 
+- **Three more ports: Java, C++, and Haskell** (see [`VERSIONS.md`](VERSIONS.md)),
+  taking the project from six languages to nine. Each is a from-scratch,
+  standard-library-only implementation (no runtime dependencies) of the same ChaCha
+  and Poly1305 primitives, the four-variant AEAD, and the `foxtrot`/`signet` CLIs,
+  byte-for-byte cross-compatible with the existing ports. `scripts/crosstest.sh` now
+  covers all nine. Per-port details are in `java/CHANGELOG.md`, `cpp/CHANGELOG.md`,
+  and `haskell/CHANGELOG.md`.
 - **Three more ports: C, Python, and Zig** (see [`VERSIONS.md`](VERSIONS.md)), taking
   the project from three languages to six. Each is a from-scratch, standard-library-only
   implementation of the same ChaCha and Poly1305 primitives, the four-variant AEAD, and
