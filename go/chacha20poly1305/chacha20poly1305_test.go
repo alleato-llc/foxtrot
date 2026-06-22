@@ -165,6 +165,34 @@ func TestEveryVariantRoundTripsAndRejectsTampering(t *testing.T) {
 	}
 }
 
+func TestEmptyPlaintextAndAAD(t *testing.T) {
+	// Edge case: a zero-length message with empty AAD still authenticates (the tag
+	// covers only the padded lengths). The ciphertext is empty; the tag is 16 bytes.
+	var key [32]byte
+	for i := range key {
+		key[i] = 0x77
+	}
+	for _, v := range []Variant{ChaCha8Poly1305, ChaCha12Poly1305, ChaCha20Poly1305, XChaCha20Poly1305} {
+		nonce := bytes.Repeat([]byte{0x88}, v.NonceSize())
+		ct, tag, err := Seal(v, &key, nonce, nil, nil)
+		if err != nil {
+			t.Fatalf("variant %d: seal failed: %v", v, err)
+		}
+		if len(ct) != 0 {
+			t.Fatalf("variant %d: ciphertext should be empty, got %d bytes", v, len(ct))
+		}
+		got, err := Open(v, &key, nonce, nil, ct, tag[:])
+		if err != nil || len(got) != 0 {
+			t.Fatalf("variant %d: empty round-trip failed: %v (len %d)", v, err, len(got))
+		}
+		bad := tag
+		bad[0] ^= 1
+		if _, err := Open(v, &key, nonce, nil, ct, bad[:]); err == nil {
+			t.Fatalf("variant %d: flipped tag on empty message accepted", v)
+		}
+	}
+}
+
 func TestWrongNonceSizeRejected(t *testing.T) {
 	var key [32]byte
 	if _, _, err := Seal(ChaCha20Poly1305, &key, make([]byte, 24), nil, []byte("x")); err != ErrNonceSize {

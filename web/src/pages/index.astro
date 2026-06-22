@@ -1,0 +1,341 @@
+---
+import Layout from "../layouts/Layout.astro";
+import Demo from "../components/Demo.tsx";
+import SignetDemo from "../components/SignetDemo.tsx";
+
+// Update this to the real repository URL once it is published.
+const REPO = "https://github.com/alleato-llc/foxtrot";
+
+const tools = [
+  {
+    name: "foxtrot",
+    badge: "encrypt / decrypt",
+    langs: "Rust · Go · TypeScript · browser",
+    body: "The AEAD tool: encrypt and decrypt files or stdin with ChaCha-Poly1305. Pick a variant, pass a key and nonce, with optional associated data. The command-line interface is ported to three languages plus the in-browser demo, all reading the same framing.",
+  },
+  {
+    name: "signet",
+    badge: "one-time MAC",
+    langs: "Rust · Go · TypeScript · browser",
+    body: "The Poly1305 one-time MAC tool: print a 16-byte tag for a message under a key, or verify one in constant time. A one-time MAC, not a hash function: each key authenticates exactly one message, and reuse is a complete break.",
+  },
+];
+
+const variants = [
+  {
+    name: "ChaCha20-Poly1305",
+    badge: "RFC 8439",
+    body: "The standard. A 20-round ChaCha20 keystream with a 12-byte nonce, pinned to the RFC 8439 test vector. The default variant.",
+  },
+  {
+    name: "XChaCha20-Poly1305",
+    badge: "24-byte nonce",
+    body: "The extended-nonce variant: a 24-byte nonce folded through HChaCha20 into a subkey, so randomly chosen nonces are safe. Pinned to the draft-irtf-cfrg-xchacha-03 vectors.",
+  },
+  {
+    name: "ChaCha12-Poly1305",
+    badge: "reduced · nonstandard",
+    body: "A 12-round keystream: a smaller security margin, fewer rounds. No official vectors exist; cross-port known-answer tests pin the bytes instead.",
+  },
+  {
+    name: "ChaCha8-Poly1305",
+    badge: "reduced · nonstandard",
+    body: "An 8-round keystream, the smallest margin here. No official vectors; cross-port known-answer tests only, and never a default. Do not treat it as standard.",
+  },
+];
+
+const primitives = [
+  {
+    name: "ChaCha",
+    badge: "8 · 12 · 20",
+    body: "The ARX stream cipher (add-rotate-xor, no S-boxes or lookup tables) at all three round counts, plus HChaCha20 for the extended nonce.",
+  },
+  {
+    name: "Poly1305",
+    body: "A one-time MAC doing its arithmetic modulo 2^130 - 5 in five 26-bit limbs, producing a 16-byte tag. The AEAD mints a fresh key per message.",
+  },
+  {
+    name: "Integrated AEAD",
+    body: "The RFC construction: a one-time key from keystream block 0, encryption from block 1, and a tag over aad ‖ ciphertext with their lengths.",
+  },
+];
+
+// Implementations as rows. The columns are the differences only; the primitives,
+// framing, and cross-compatibility are identical everywhere (stated in the lead).
+const cmpCols = ["Role", "Cipher arithmetic", "AEAD surface", "Notable"];
+const cmpRows = [
+  {
+    name: "Rust",
+    ref: true,
+    cells: ["Reference; lib + 2 CLIs", "native 32-bit ARX; 26-bit Poly1305 limbs", "in-place + Vec wrappers", "no_std + optional alloc; #![forbid(unsafe_code)]"],
+  },
+  { name: "Go", cells: ["Port; 2 CLIs", "native; standard library only", "in-place + slice wrappers", "implements crypto/cipher.AEAD"] },
+  { name: "TypeScript · Node", cells: ["Port; 2 CLIs", "BigInt for 64-bit lengths + Poly1305", "in-place + array wrappers", "run with tsx"] },
+  { name: "TypeScript · Browser", cells: ["This page's demo", "WASM (Rust core)", "seal / open / mac", "byte-identical to the CLIs"] },
+];
+---
+
+<Layout
+  title="foxtrot — ChaCha-Poly1305, from scratch"
+  description="An educational, from-scratch implementation of the ChaCha-Poly1305 AEAD family (ChaCha8/12/20-Poly1305 and XChaCha20-Poly1305) with its ChaCha stream cipher and Poly1305 one-time MAC, byte-for-byte cross-compatible in Rust, Go, and TypeScript."
+>
+  <section class="hero">
+    <div class="wrap">
+      <span class="eyebrow">Educational · Unaudited · Built from scratch</span>
+      <h1>foxtrot</h1>
+      <p class="tagline">The ChaCha-Poly1305 AEAD family, built from scratch.</p>
+      <p class="lead">
+        The ChaCha stream cipher and the Poly1305 one-time MAC, tied together in
+        the integrated RFC style, with a small honest tool stack on top: an AEAD
+        encrypt/decrypt tool and a Poly1305 MAC tool, in four variants and one
+        output framing, implemented in Rust, Go, and TypeScript and verified to be
+        byte-for-byte cross-compatible.
+      </p>
+      <div class="cta">
+        <a class="btn primary" href={REPO}>View the source</a>
+        <a class="btn ghost" href={`${REPO}/blob/main/README.md`}>Read the docs</a>
+      </div>
+    </div>
+  </section>
+
+  <section id="tools">
+    <div class="wrap">
+      <h2>Two tools, one AEAD</h2>
+      <p class="sub">
+        The project is the cipher and MAC, plus two tools that read one shared
+        output framing. Both are ported across all three languages and run in the
+        browser demo below.
+      </p>
+      <div class="grid">
+        {
+          tools.map((t) => (
+            <div class="card">
+              <h3>
+                {t.name}
+                <span class="badge">{t.badge}</span>
+              </h3>
+              <p>{t.body}</p>
+              <p class="card-langs">{t.langs}</p>
+            </div>
+          ))
+        }
+      </div>
+    </div>
+  </section>
+
+  <section id="demo">
+    <div class="wrap">
+      <h2>Try it in your browser</h2>
+      <p class="sub">
+        Both tools, entirely client-side, over the reference Rust core compiled to
+        WebAssembly. Nothing leaves your browser.
+      </p>
+
+      <h3 class="demo-heading">Encrypt and decrypt</h3>
+      <p class="sub">
+        Seal a message under a variant, key, and nonce, then open it back. The
+        output is ciphertext followed by the 16-byte tag, the same framing the CLIs
+        read, so it decrypts with <code>foxtrot decrypt</code> and vice versa.
+      </p>
+      <Demo client:only="preact" />
+
+      <h3 class="demo-heading">Poly1305 one-time MAC</h3>
+      <p class="sub">
+        Tag a message under a 32-byte key, the <code>signet</code> tool in the
+        browser. The tag matches <code>signet</code> for the same key and input.
+      </p>
+      <SignetDemo client:only="preact" />
+    </div>
+  </section>
+
+  <section id="variants">
+    <div class="wrap">
+      <h2>Four variants, one framing</h2>
+      <p class="sub">
+        The variant only changes how the ChaCha keystream is produced. Poly1305,
+        the tag computation, and the output framing are identical for all four, so
+        the choice is the round count (and, for XChaCha20, the nonce size).
+      </p>
+      <div class="grid">
+        {
+          variants.map((v) => (
+            <div class="card">
+              <h3>
+                {v.name}
+                <span class="badge">{v.badge}</span>
+              </h3>
+              <p>{v.body}</p>
+            </div>
+          ))
+        }
+      </div>
+    </div>
+  </section>
+
+  <section id="layers">
+    <div class="wrap">
+      <h2>How it works</h2>
+      <p class="sub">
+        Two primitives and the construction that joins them. Each is a thin,
+        standard step; nothing here is novel cryptography.
+      </p>
+      <div class="layers">
+        <div class="layer">
+          <div>
+            <b>ChaCha is the stream cipher.</b>
+            <span>
+              {" "}A keyed ARX keystream generator (add, rotate, xor; no lookup
+              tables). Xor the keystream with the data to encrypt, xor again to
+              decrypt. The variant picks the round count.
+            </span>
+          </div>
+        </div>
+        <div class="layer">
+          <div>
+            <b>Poly1305 is the one-time MAC.</b>
+            <span>
+              {" "}Arithmetic modulo 2^130 - 5 produces a 16-byte tag over a
+              message under a one-time key. That key must never authenticate two
+              messages.
+            </span>
+          </div>
+        </div>
+        <div class="layer">
+          <div>
+            <b>The AEAD ties them together.</b>
+            <span>
+              {" "}Keystream block 0 mints a fresh Poly1305 key per message, block
+              1 onward encrypts the data, and the tag authenticates the associated
+              data and ciphertext with their lengths. The tag comparison is
+              constant-time.
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid" style="margin-top: 1rem;">
+        {
+          primitives.map((p) => (
+            <div class="card">
+              <h3>
+                {p.name}
+                {p.badge && <span class="badge">{p.badge}</span>}
+              </h3>
+              <p>{p.body}</p>
+            </div>
+          ))
+        }
+      </div>
+    </div>
+  </section>
+
+  <section id="verified">
+    <div class="wrap">
+      <h2>How we know it works</h2>
+      <p class="sub">
+        Confidence comes from several independent checks. None of this is a
+        security claim; it is evidence that the code matches the specifications it
+        targets and agrees across ports.
+      </p>
+      <ul class="checks">
+        <li>
+          <b>Known-answer tests</b> against the RFC 8439 §2.8.2 ChaCha20-Poly1305
+          vector.
+        </li>
+        <li>
+          <b>Extended-nonce vectors</b>: XChaCha20-Poly1305 pinned to the
+          draft-irtf-cfrg-xchacha-03 AEAD vector, and HChaCha20 to that draft's
+          §2.2.1 subkey vector.
+        </li>
+        <li>
+          <b>Cross-port known-answer tests</b> for the reduced-round ChaCha8 and
+          ChaCha12 variants, which have no official vectors: all three ports assert
+          the same committed bytes.
+        </li>
+        <li>
+          <b>Cross-decryption</b>: each port's CLI output decrypts with every other
+          port's CLI, and the demo above runs the same Rust core, so its output
+          matches too.
+        </li>
+        <li>
+          <b>Constant-time tag comparison</b>, and <code>#![forbid(unsafe_code)]</code>{" "}
+          across the Rust crate.
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <section id="implementations">
+    <div class="wrap">
+      <h2>One AEAD, three ports</h2>
+      <p class="sub">
+        Foxtrot is written three ways: Rust (the reference), Go, and a TypeScript
+        port that runs in Node and, compiled to WebAssembly, in your browser. All
+        reimplement the same ChaCha and Poly1305 from scratch, share the same output
+        framing, and are byte-for-byte cross-compatible, so a message sealed by one
+        opens in the others.
+      </p>
+      <div class="cmp-scroll">
+        <table class="cmp">
+          <thead>
+            <tr>
+              <th scope="col">Implementation</th>
+              {cmpCols.map((c) => <th scope="col">{c}</th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {
+              cmpRows.map((row) => (
+                <tr class={row.ref ? "cmp-ref" : undefined}>
+                  <th scope="row">{row.name}</th>
+                  {row.cells.map((c) => (
+                    <td>{c}</td>
+                  ))}
+                </tr>
+              ))
+            }
+          </tbody>
+        </table>
+      </div>
+      <p class="demo-note" style="margin-top: 1rem;">
+        The browser demo on this page runs the Rust reference compiled to
+        WebAssembly rather than the TypeScript port, but the framing is identical,
+        so its output still decrypts with any CLI. The reduced-round variants are a
+        weaker bar than the standard ones: no external authority validates their
+        bytes, so they are pinned only by cross-port agreement.
+      </p>
+    </div>
+  </section>
+
+  <section id="source">
+    <div class="wrap">
+      <h2>Build and run</h2>
+      <p class="sub">
+        The reference build is the Rust crate in <code>rust/</code>. The Go and
+        TypeScript ports build the same <code>foxtrot</code> and <code>signet</code>
+        commands over the same framing (see the comparison above).
+      </p>
+      <pre class="snippet mono"><code>cd rust
+cargo build --release
+
+# encrypt a file with ChaCha20-Poly1305 (output is ciphertext then a 16-byte tag)
+target/release/foxtrot encrypt --key &lt;64 hex&gt; --nonce &lt;24 hex&gt; --in notes.txt --out notes.enc
+
+# tag a message with the Poly1305 one-time MAC
+target/release/signet --key &lt;64 hex&gt; --in notes.txt</code></pre>
+
+      <div class="note" style="margin-top: 1.5rem;">
+        <b>Honest by design.</b> foxtrot is educational and unaudited. It is not
+        described as secure, production-ready, or guaranteed constant-time. Poly1305
+        is a one-time MAC (each key authenticates one message), and the
+        reduced-round variants are nonstandard. For real data, prefer an audited
+        library.
+      </div>
+
+      <div class="cta" style="justify-content: flex-start; margin-top: 1.5rem;">
+        <a class="btn primary" href={REPO}>Browse the code</a>
+        <a class="btn ghost" href={`${REPO}/blob/main/README.md`}>Read the docs</a>
+      </div>
+    </div>
+  </section>
+</Layout>

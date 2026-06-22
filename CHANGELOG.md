@@ -11,7 +11,7 @@ release is cut, the `Unreleased` entries get a dated version heading below.
 
 **Rule:** route each change by what it touches. A change to a single port goes in that
 port's changelog; a project-wide doc or a cross-port decision goes here. A change to
-the AEAD output framing is a coordinated change across all three ports, recorded here
+the AEAD output framing is a coordinated change across all six ports, recorded here
 and in every port's changelog. Add the bullet under Added / Changed / Fixed / Removed
 **in the same commit or PR**.
 
@@ -19,6 +19,17 @@ and in every port's changelog. Add the bullet under Added / Changed / Fixed / Re
 
 ### Added
 
+- **Three more ports: C, Python, and Zig** (see [`VERSIONS.md`](VERSIONS.md)), taking
+  the project from three languages to six. Each is a from-scratch, standard-library-only
+  implementation of the same ChaCha and Poly1305 primitives, the four-variant AEAD, and
+  the `foxtrot`/`signet` CLIs, byte-for-byte cross-compatible with the existing ports.
+  Per-port details are in `c/CHANGELOG.md`, `python/CHANGELOG.md`, and
+  `zig/CHANGELOG.md`.
+- **Cross-port CLI integration harness** (`scripts/crosstest.sh`): builds every port's
+  CLIs and verifies that any port's `foxtrot` output decrypts with every other port's
+  (all four variants), that a tampered byte is rejected, and that every port's `signet`
+  agrees on the tag. This makes the "byte-identical, cross-decrypts" guarantee an
+  executable check rather than a manual one.
 - Initial project. From-scratch ChaCha20-Poly1305 (RFC 8439) - the ChaCha20 stream
   cipher, the Poly1305 one-time MAC, and the integrated AEAD - in Rust, Go, and
   TypeScript, each verified against the RFC 8439 test vectors. Extracted from the
@@ -47,3 +58,9 @@ and in every port's changelog. Add the bullet under Added / Changed / Fixed / Re
   bytes as known-answer unit tests, making cross-port agreement a committed test rather
   than a manual check. The `foxtrot` CLI gains `--variant`. Per-port API details are in
   each port's changelog.
+- **Web landing page** (`web/`), a new component (see [`VERSIONS.md`](VERSIONS.md)): a
+  static Astro site advertising foxtrot with in-browser encrypt/decrypt (all four
+  variants) and Poly1305 MAC demos. The demos run the Rust reference compiled to
+  WebAssembly via a new `rust/wasm` crate, so the demo output is byte-identical to the
+  CLIs and decrypts with `foxtrot decrypt`. Details are in
+  [`web/CHANGELOG.md`](web/CHANGELOG.md).

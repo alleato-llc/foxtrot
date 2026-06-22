@@ -1,0 +1,26 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "foxtrot"
+version = "0.1.0"
+description = "From-scratch ChaCha-Poly1305 AEAD family (Python port of foxtrot)."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+# Standard library only: the primitives are all from scratch, no third-party deps.
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+foxtrot = "foxtrot.cli.foxtrot:main"
+signet = "foxtrot.cli.signet:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/foxtrot"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

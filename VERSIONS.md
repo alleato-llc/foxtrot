@@ -17,6 +17,10 @@ agree on).
 | Rust port | 0.1.0 | [rust/CHANGELOG.md](rust/CHANGELOG.md) | `rust/` (the reference implementation) |
 | Go port | 0.1.0 | [go/CHANGELOG.md](go/CHANGELOG.md) | `go/` |
 | TypeScript port | 0.1.0 | [ts/CHANGELOG.md](ts/CHANGELOG.md) | `ts/` |
+| C port | 0.1.0 | [c/CHANGELOG.md](c/CHANGELOG.md) | `c/` |
+| Python port | 0.1.0 | [python/CHANGELOG.md](python/CHANGELOG.md) | `python/` |
+| Zig port | 0.1.0 | [zig/CHANGELOG.md](zig/CHANGELOG.md) | `zig/` |
+| Web landing page | 0.1.0 | [web/CHANGELOG.md](web/CHANGELOG.md) | `web/` (the Astro site and its `rust/wasm` demo build) |
 
 All components are at `0.1.0` and unreleased (no dated release has been cut yet);
 their current work sits in each changelog's `Unreleased` section. When the first
