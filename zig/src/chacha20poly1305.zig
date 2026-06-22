@@ -109,8 +109,16 @@ fn computeTag(otk: *const [32]u8, aad: []const u8, ciphertext: []const u8) [16]u
 /// entry and the ciphertext on return; the tag is returned. Allocation-free.
 /// Errors only if the nonce length is wrong for the variant.
 pub fn sealInPlace(v: Variant, key: *const [32]u8, nonce: []const u8, aad: []const u8, buf: []u8) Error![16]u8 {
-    const r = try resolve(v, key, nonce);
-    const otk = polyKey(&r.key, &r.nonce, r.rounds);
+    var r = try resolve(v, key, nonce);
+    // Zero transient derived key material (defense in depth). For XChaCha20, r.key
+    // is the HChaCha20 subkey, not a copy of the caller's key; wiping it does not
+    // touch the caller-owned key. r.nonce holds the inner nonce.
+    defer if (v == .xchacha20) {
+        std.crypto.secureZero(u8, &r.key);
+        std.crypto.secureZero(u8, &r.nonce);
+    };
+    var otk = polyKey(&r.key, &r.nonce, r.rounds);
+    defer std.crypto.secureZero(u8, &otk);
     chacha.apply(&r.key, 1, &r.nonce, r.rounds, buf);
     return computeTag(&otk, aad, buf);
 }
@@ -119,8 +127,16 @@ pub fn sealInPlace(v: Variant, key: *const [32]u8, nonce: []const u8, aad: []con
 /// and, on success, the plaintext on return. Returns AuthFailed (leaving buf
 /// unchanged) if the tag does not match. Allocation-free.
 pub fn openInPlace(v: Variant, key: *const [32]u8, nonce: []const u8, aad: []const u8, buf: []u8, tag: []const u8) Error!void {
-    const r = try resolve(v, key, nonce);
-    const otk = polyKey(&r.key, &r.nonce, r.rounds);
+    var r = try resolve(v, key, nonce);
+    // Zero transient derived key material (defense in depth). For XChaCha20, r.key
+    // is the HChaCha20 subkey, not a copy of the caller's key. r.nonce holds the
+    // inner nonce.
+    defer if (v == .xchacha20) {
+        std.crypto.secureZero(u8, &r.key);
+        std.crypto.secureZero(u8, &r.nonce);
+    };
+    var otk = polyKey(&r.key, &r.nonce, r.rounds);
+    defer std.crypto.secureZero(u8, &otk);
     const expected = computeTag(&otk, aad, buf);
     if (tag.len != tag_size or !std.crypto.timing_safe.eql([16]u8, expected, tag[0..16].*)) {
         return Error.AuthFailed;

@@ -62,22 +62,27 @@ const primitives = [
 
 // Implementations as rows. The columns are the differences only; the primitives,
 // framing, and cross-compatibility are identical everywhere (stated in the lead).
-const cmpCols = ["Role", "Cipher arithmetic", "Notable"];
+// "Secret memory" is the one axis that genuinely varies by language: native ports
+// wipe key material (and mlock where the standard library allows), GC runtimes can
+// only manage a best-effort overwrite, and some cannot wipe at all. It is honest
+// about being defense in depth, not a guarantee. (foxtrot has no key derivation and
+// does not stream - those axes are uniform, so they live in the prose, not columns.)
+const cmpCols = ["Role", "Cipher arithmetic", "Secret memory", "Notable"];
 const cmpRows = [
   {
     name: "Rust",
     ref: true,
-    cells: ["Reference; lib + 2 CLIs", "native 32-bit ARX; 26-bit Poly1305 limbs", "no_std + optional alloc; #![forbid(unsafe_code)]"],
+    cells: ["Reference; lib + 2 CLIs", "native 32-bit ARX; 26-bit Poly1305 limbs", "wipes keys (no mlock)", "no_std + optional alloc"],
   },
-  { name: "Go", cells: ["Port; 2 CLIs", "native; standard library only", "implements crypto/cipher.AEAD"] },
-  { name: "C", cells: ["Port; 2 CLIs", "native (C17)", "no deps; builds -ffreestanding"] },
-  { name: "C++", cells: ["Port; 2 CLIs", "native (C++23)", "std::span / std::expected"] },
-  { name: "Zig", cells: ["Port; 2 CLIs", "native (Zig 0.16)", "ReleaseSafe; builds freestanding"] },
-  { name: "Java", cells: ["Port; 2 CLIs", "int two's-complement ARX", "runnable jars; no runtime deps"] },
-  { name: "Python", cells: ["Port; 2 CLIs", "int masking; BigInt-free", "pure Python; zero dependencies"] },
-  { name: "Haskell", cells: ["Port; 2 CLIs", "Word32 / Word64 ARX", "base + bytestring only"] },
-  { name: "TypeScript · Node", cells: ["Port; 2 CLIs", "BigInt for 64-bit lengths + Poly1305", "run with tsx"] },
-  { name: "TypeScript · Browser", cells: ["This page's demo", "WASM (Rust core)", "byte-identical to the CLIs"] },
+  { name: "Go", cells: ["Port; 2 CLIs", "native; standard library only", "wipes keys; mlocks", "implements crypto/cipher.AEAD"] },
+  { name: "C", cells: ["Port; 2 CLIs", "native (C17)", "wipes keys; mlocks", "no deps; builds -ffreestanding"] },
+  { name: "C++", cells: ["Port; 2 CLIs", "native (C++23)", "wipes keys; mlocks", "std::span / std::expected"] },
+  { name: "Zig", cells: ["Port; 2 CLIs", "native (Zig 0.16)", "wipes keys; mlocks", "ReleaseSafe; builds freestanding"] },
+  { name: "Java", cells: ["Port; 2 CLIs", "int two's-complement ARX", "best-effort wipe", "runnable jars; no runtime deps"] },
+  { name: "Python", cells: ["Port; 2 CLIs", "int masking; BigInt-free", "best-effort wipe", "pure Python; zero dependencies"] },
+  { name: "Haskell", cells: ["Port; 2 CLIs", "Word32 / Word64 ARX", "caller-managed", "base + bytestring only"] },
+  { name: "TypeScript · Node", cells: ["Port; 2 CLIs", "BigInt for 64-bit lengths + Poly1305", "best-effort wipe", "run with tsx"] },
+  { name: "TypeScript · Browser", cells: ["This page's demo", "WASM (Rust core)", "none (demo)", "byte-identical to the CLIs"] },
 ];
 ---
 
@@ -304,11 +309,16 @@ const cmpRows = [
         </table>
       </div>
       <p class="demo-note" style="margin-top: 1rem;">
-        The browser demo on this page runs the Rust reference compiled to
-        WebAssembly rather than the TypeScript port, but the framing is identical,
-        so its output still decrypts with any CLI. The reduced-round variants are a
-        weaker bar than the standard ones: no external authority validates their
-        bytes, so they are pinned only by cross-port agreement.
+        <strong>Secret memory</strong> is the one axis that varies: the native ports
+        zero key material after use, and four of them also <code>mlock</code> the key
+        out of swap; the garbage-collected runtimes manage only a best-effort
+        overwrite (Haskell's immutable buffers cannot be wiped at all). It is defense
+        in depth, not a guarantee, and the page does not claim otherwise. foxtrot
+        takes a raw key (there is no password or key-derivation step) and works in
+        memory rather than streaming, the same for every port, so those are stated
+        here rather than given uniform columns. The browser demo runs the Rust core
+        as WebAssembly; the reduced-round variants are pinned only by cross-port
+        agreement, a weaker bar than the standard ones.
       </p>
     </div>
   </section>

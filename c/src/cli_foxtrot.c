@@ -10,8 +10,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 
 #include "foxtrot/chacha20poly1305.h"
+
+#include "secmem.h"
 
 #define VERSION "0.1.0"
 
@@ -202,6 +205,9 @@ int main(int argc, char **argv) {
         err("key must be 32 bytes");
         goto done;
     }
+    /* Best-effort: lock the key bytes out of swap for the duration. If mlock fails
+     * (permissions, RLIMIT_MEMLOCK), continue silently; never fail on this. */
+    (void)mlock(key, key_len);
     if (unhex(nonce_hex, &nonce, &nonce_len) != 0) {
         err("nonce: invalid hex");
         goto done;
@@ -278,6 +284,13 @@ int main(int argc, char **argv) {
     }
 
 done:
+    if (key) {
+        /* Wipe the decoded key (compiler-resistant) and release the swap lock before
+         * freeing. munlock pairs with the best-effort mlock above; both are no-ops if
+         * the lock was never taken. */
+        foxtrot_wipe(key, key_len);
+        munlock(key, key_len);
+    }
     free(key);
     free(nonce);
     free(aad);

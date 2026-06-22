@@ -14,7 +14,9 @@ import (
 	"io"
 	"os"
 	"strings"
+	"syscall"
 
+	"github.com/alleato-llc/foxtrot/go/internal/wipe"
 	"github.com/alleato-llc/foxtrot/go/poly1305"
 )
 
@@ -100,11 +102,17 @@ func run(args []string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("key: %w", err)
 	}
+	// Best-effort: lock the decoded key out of swap, and zero it before return.
+	// syscall.Mlock may fail (RLIMIT_MEMLOCK, permissions, unsupported); that is
+	// fine, the wipe still runs.
+	_ = syscall.Mlock(keyB)
+	defer wipe.Bytes(keyB)
 	if len(keyB) != 32 {
 		return false, fmt.Errorf("key must be 32 bytes, got %d", len(keyB))
 	}
 	var key [32]byte
 	copy(key[:], keyB)
+	defer wipe.Bytes(key[:])
 
 	message, err := readInput(inPath)
 	if err != nil {

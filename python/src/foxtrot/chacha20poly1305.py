@@ -60,27 +60,41 @@ class NonceSizeError(Exception):
     """Raised when the nonce length does not match the variant."""
 
 
-def _resolve(variant: Variant, key: bytes, nonce: bytes) -> tuple[bytes, bytes, int]:
+def _wipe(buf: bytearray) -> None:
+    """Best-effort overwrite of a mutable secret buffer. Python cannot guarantee
+    the interpreter holds no other copy, but zeroing the buffer we own keeps the
+    secret from lingering at this address after use."""
+    for i in range(len(buf)):
+        buf[i] = 0
+
+
+def _resolve(
+    variant: Variant, key: bytes, nonce: bytes
+) -> tuple[bytearray, bytes, int]:
     """Map a variant and caller nonce to the inner (key, 12-byte nonce, rounds)
-    actually fed to ChaCha. For XChaCha20 it runs the HChaCha20 derivation."""
+    actually fed to ChaCha. For XChaCha20 it runs the HChaCha20 derivation. The
+    returned inner key is a mutable bytearray so the caller can wipe it after use
+    (defense in depth); the nonce is not secret."""
     if len(nonce) != variant.nonce_size():
         raise NonceSizeError(
             f"incorrect nonce length for variant: got {len(nonce)}, "
             f"want {variant.nonce_size()}"
         )
     if variant is Variant.XCHACHA20_POLY1305:
-        inner_key = chacha.hchacha20(key, nonce[0:16])
+        # hchacha20 returns immutable bytes; copy into a wipeable buffer.
+        inner_key = bytearray(chacha.hchacha20(key, nonce[0:16]))
         inner_nonce = b"\x00\x00\x00\x00" + nonce[16:24]
         return inner_key, inner_nonce, chacha.ROUNDS20
-    return bytes(key), bytes(nonce), variant._rounds()
+    return bytearray(key), bytes(nonce), variant._rounds()
 
 
-def _poly_key(key: bytes, nonce: bytes, rounds: int) -> bytes:
-    """Derive the one-time Poly1305 key (keystream block 0)."""
-    return chacha.block(key, 0, nonce, rounds)[:32]
+def _poly_key(key: bytes, nonce: bytes, rounds: int) -> bytearray:
+    """Derive the one-time Poly1305 key (keystream block 0) into a wipeable
+    bytearray."""
+    return bytearray(chacha.block(key, 0, nonce, rounds)[:32])
 
 
-def _compute_tag(otk: bytes, aad: bytes, ciphertext: bytes) -> bytes:
+def _compute_tag(otk: bytes | bytearray, aad: bytes, ciphertext: bytes) -> bytes:
     """Authenticate aad and ciphertext the RFC way: aad || pad16 || ciphertext ||
     pad16 || u64le(len aad) || u64le(len ct), fed incrementally so nothing is
     assembled in memory."""
@@ -108,8 +122,13 @@ def seal_in_place(
     _check_key(key)
     k, n, rounds = _resolve(variant, key, nonce)
     otk = _poly_key(k, n, rounds)
-    buf[:] = chacha.apply(k, 1, n, rounds, bytes(buf))
-    return _compute_tag(otk, aad, bytes(buf))
+    try:
+        buf[:] = chacha.apply(k, 1, n, rounds, bytes(buf))
+        return _compute_tag(otk, aad, bytes(buf))
+    finally:
+        # Best-effort wipe of the transient one-time key and inner key.
+        _wipe(otk)
+        _wipe(k)
 
 
 def open_in_place(
@@ -126,10 +145,15 @@ def open_in_place(
     _check_key(key)
     k, n, rounds = _resolve(variant, key, nonce)
     otk = _poly_key(k, n, rounds)
-    expected = _compute_tag(otk, aad, bytes(buf))
-    if not hmac.compare_digest(expected, bytes(tag)):
-        raise AuthError("message authentication failed")
-    buf[:] = chacha.apply(k, 1, n, rounds, bytes(buf))
+    try:
+        expected = _compute_tag(otk, aad, bytes(buf))
+        if not hmac.compare_digest(expected, bytes(tag)):
+            raise AuthError("message authentication failed")
+        buf[:] = chacha.apply(k, 1, n, rounds, bytes(buf))
+    finally:
+        # Best-effort wipe of the transient one-time key and inner key.
+        _wipe(otk)
+        _wipe(k)
 
 
 def seal(

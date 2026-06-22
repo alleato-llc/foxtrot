@@ -7,6 +7,15 @@ the C++-specific details. Format: [Keep a Changelog](https://keepachangelog.com/
 
 ## [Unreleased]
 
+### Changed
+
+- Secret-memory hygiene: the library now zeroes its transient derived secrets (the
+  one-time Poly1305 key and, for XChaCha20, the HChaCha20 inner key) after use in
+  `seal`/`open` via a compiler-resistant volatile wipe, and the `foxtrot`/`signet`
+  CLIs `mlock` the decoded 32-byte key buffer (best-effort; failure is ignored) and
+  `munlock` + wipe it on every exit path. The caller-owned key argument is never
+  wiped, and copies the OS or compiler may hold elsewhere cannot be reached.
+
 ### Added
 
 - The `chacha`, `poly1305`, and `chacha20poly1305` modules (C++23): from-scratch

@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 
 /**
  * ChaCha-Poly1305 authenticated-encryption CLI over files or stdio. Supports the
@@ -113,32 +114,39 @@ public final class Foxtrot {
         if (key.length != 32) {
             throw new CliError("key must be 32 bytes, got " + key.length);
         }
-        byte[] nonce = unhex(nonceHex, "nonce");
-        byte[] aad = aadHex == null ? new byte[0] : unhex(aadHex, "aad");
+        // Best-effort: wipe the decoded key buffer after the operation, even on
+        // error paths. The immutable --key String holding the original hex cannot
+        // be cleared, and the JVM may have copied the bytes; this is not a guarantee.
+        try {
+            byte[] nonce = unhex(nonceHex, "nonce");
+            byte[] aad = aadHex == null ? new byte[0] : unhex(aadHex, "aad");
 
-        byte[] input = readInput(inPath);
+            byte[] input = readInput(inPath);
 
-        byte[] output;
-        if (encrypting) {
-            try {
-                output = ChaChaPoly1305.seal(variant, key, nonce, aad, input);
-            } catch (IllegalArgumentException e) {
-                throw nonceErr(e, variant);
+            byte[] output;
+            if (encrypting) {
+                try {
+                    output = ChaChaPoly1305.seal(variant, key, nonce, aad, input);
+                } catch (IllegalArgumentException e) {
+                    throw nonceErr(e, variant);
+                }
+            } else {
+                if (input.length < ChaChaPoly1305.TAG_SIZE) {
+                    throw new CliError("input is too short to contain a tag");
+                }
+                try {
+                    output = ChaChaPoly1305.open(variant, key, nonce, aad, input);
+                } catch (AuthenticationException e) {
+                    throw new CliError("authentication failed");
+                } catch (IllegalArgumentException e) {
+                    throw nonceErr(e, variant);
+                }
             }
-        } else {
-            if (input.length < ChaChaPoly1305.TAG_SIZE) {
-                throw new CliError("input is too short to contain a tag");
-            }
-            try {
-                output = ChaChaPoly1305.open(variant, key, nonce, aad, input);
-            } catch (AuthenticationException e) {
-                throw new CliError("authentication failed");
-            } catch (IllegalArgumentException e) {
-                throw nonceErr(e, variant);
-            }
+
+            writeOutput(outPath, output);
+        } finally {
+            Arrays.fill(key, (byte) 0);
         }
-
-        writeOutput(outPath, output);
     }
 
     private static String value(String[] args, int i, String flag) throws CliError {

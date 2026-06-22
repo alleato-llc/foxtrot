@@ -5,6 +5,7 @@
 
 #include "foxtrot/chacha.hpp"
 #include "foxtrot/poly1305.hpp"
+#include "secure_wipe.hpp"
 
 namespace foxtrot::aead {
 
@@ -57,6 +58,9 @@ std::array<std::uint8_t, 32> poly_key(const std::array<std::uint8_t, 32>& key,
     std::array<std::uint8_t, 64> blk = chacha::block(key, 0, nonce, rounds);
     std::array<std::uint8_t, 32> k{};
     std::copy(blk.begin(), blk.begin() + 32, k.begin());
+    // blk holds keystream block 0 (the otk lives in its first 32 bytes); wipe the
+    // whole block now that the one-time key is extracted.
+    detail::secure_wipe(blk.data(), blk.size());
     return k;
 }
 
@@ -107,7 +111,13 @@ std::expected<std::array<std::uint8_t, tag_size>, Error> seal_in_place(
     if (!r) return std::unexpected(r.error());
     std::array<std::uint8_t, 32> otk = poly_key(r->key, r->nonce, r->rounds);
     chacha::apply(r->key, 1, r->nonce, r->rounds, buf);
-    return compute_tag(otk, aad, std::span<const std::uint8_t>(buf));
+    auto tag = compute_tag(otk, aad, std::span<const std::uint8_t>(buf));
+    // Wipe transient derived secrets: the one-time Poly1305 key and the inner key
+    // (an HChaCha20 subkey for XChaCha20, otherwise our local copy of the key).
+    // The caller's key argument is left untouched.
+    detail::secure_wipe(otk.data(), otk.size());
+    detail::secure_wipe(r->key.data(), r->key.size());
+    return tag;
 }
 
 std::expected<void, Error> open_in_place(
@@ -119,10 +129,16 @@ std::expected<void, Error> open_in_place(
     std::array<std::uint8_t, 32> otk = poly_key(r->key, r->nonce, r->rounds);
     std::array<std::uint8_t, 16> expected =
         compute_tag(otk, aad, std::span<const std::uint8_t>(buf));
+    detail::secure_wipe(otk.data(), otk.size());
     if (!constant_time_equal(std::span<const std::uint8_t>(expected), tag)) {
+        // Wipe transient derived key material before bailing out.
+        detail::secure_wipe(r->key.data(), r->key.size());
         return std::unexpected(Error::Open);
     }
     chacha::apply(r->key, 1, r->nonce, r->rounds, buf);
+    // Wipe the inner key (HChaCha20 subkey for XChaCha20, else our local key copy);
+    // the caller's key argument is left untouched.
+    detail::secure_wipe(r->key.data(), r->key.size());
     return {};
 }
 

@@ -7,6 +7,14 @@ the Java-specific details. Format: [Keep a Changelog](https://keepachangelog.com
 
 ## [Unreleased]
 
+### Changed
+
+- Best-effort secret-memory hygiene: the AEAD zeroes its transient derived key
+  material (one-time Poly1305 key, XChaCha20 subkey/inner key) with `Arrays.fill`
+  after use, and both CLIs wipe their decoded 32-byte key `byte[]` in a `finally`
+  block. Not a guarantee (the JVM may have copied the bytes, the `--key` String cannot
+  be wiped, and there is no memory locking).
+
 ### Added
 
 - The `com.alleato.foxtrot` package: from-scratch `ChaCha` (8/12/20 rounds plus

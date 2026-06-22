@@ -76,3 +76,15 @@ prefer the foxtrot AEAD, which derives a fresh one-time key per message.
 
 Both binaries accept `-h`/`--help` and `--version`. Errors go to stderr prefixed
 `foxtrot: ` or `signet: ` and exit 1.
+
+## Secret-memory hygiene
+
+The library wipes its transient derived key material with `std.crypto.secureZero`:
+the one-time Poly1305 key, and for XChaCha20 the HChaCha20 subkey and inner nonce, are
+zeroed after use in `sealInPlace`/`openInPlace`. The caller-owned key is not touched
+(the library does not own it). The CLIs (`foxtrot`, `signet`) link libc only to
+`mlock` their decoded 32-byte key buffer out of swap (best-effort; a lock failure is
+ignored, never fails the operation) and `secureZero` both the key and the decoded-hex
+bytes on exit. The library module and the `freestanding` build stay libc-free. This is
+best-effort defense in depth, not a guarantee: copies may still exist in registers,
+buffered I/O, or pages the OS already swapped before `mlock`.

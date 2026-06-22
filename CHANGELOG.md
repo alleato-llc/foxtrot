@@ -17,6 +17,18 @@ and in every port's changelog. Add the bullet under Added / Changed / Fixed / Re
 
 ## [Unreleased]
 
+### Changed
+
+- **Secret-memory hygiene across all ports** (a coordinated cross-port hardening; see
+  each port's changelog). The CLIs and the AEAD now zero key material after use
+  (the decoded CLI key, and the transient derived one-time Poly1305 key and XChaCha20
+  subkey), using compiler-resistant wipes. The native ports (C, C++, Zig, Go) also
+  best-effort `mlock` the key buffer out of swap; Rust wipes (no `mlock`, to stay
+  dependency-free); Java, Python, and the TypeScript CLI do a best-effort overwrite;
+  Haskell's GC-managed buffers are left caller-managed (documented). This is defense
+  in depth, not a guarantee, and changes no output bytes (the cross-port harness still
+  passes). The landing page gained a "Secret memory" column reflecting the gradient.
+
 ### Added
 
 - **Three more ports: Java, C++, and Haskell** (see [`VERSIONS.md`](VERSIONS.md)),

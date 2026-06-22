@@ -9,6 +9,12 @@ Go-specific details. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 
 ### Added
 
+- Secret-memory hygiene (best-effort, defense in depth): the AEAD now zeroes its
+  transient derived key material (the one-time Poly1305 key and the inner/XChaCha20
+  subkey) after seal/open, and the `foxtrot`/`signet` CLIs `syscall.Mlock` the decoded
+  32-byte key and zero it before exit. The caller-owned key passed to `Seal`/`Open` is
+  not touched. This does not reach copies the runtime may have already made (stack
+  spills, GC-unreachable buffers), and mlock is silently skipped if it fails.
 - The `chacha`, `poly1305`, and `chacha20poly1305` packages: from-scratch ChaCha20,
   Poly1305, and the ChaCha20-Poly1305 AEAD, verified against the RFC 8439 test
   vectors. Standard library only. The AEAD has allocation-free `*InPlace` forms and

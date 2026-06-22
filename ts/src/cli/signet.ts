@@ -74,6 +74,10 @@ function main(argv: string[]): void {
   // fd 0 is stdin; readFileSync on it returns all of stdin as a Buffer.
   const message = new Uint8Array(inPath === undefined ? readFileSync(0) : readFileSync(inPath));
   const tag = mac(key, message);
+  // Best-effort: overwrite the decoded key now that the tag is computed. Weak in a
+  // GC runtime (V8 may have copied it; the --key string cannot be wiped) and there
+  // is no memory locking. Defense in depth, not a guarantee.
+  key.fill(0);
 
   if (verifyHex === undefined) {
     process.stdout.write(bytesToHex(tag) + "\n");

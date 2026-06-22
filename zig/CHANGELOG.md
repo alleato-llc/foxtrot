@@ -37,3 +37,13 @@ the Zig-specific details. Format: [Keep a Changelog](https://keepachangelog.com/
   plus the signet tag fixture.
 - A `zig build freestanding` target proving the primitives (ChaCha + Poly1305) build
   for a bare-metal target with no OS and no allocator.
+
+### Changed
+
+- Secret-memory hygiene: the AEAD now `std.crypto.secureZero`s its transient derived
+  key material (the one-time Poly1305 key, and for XChaCha20 the HChaCha20 subkey and
+  inner nonce) after use; the caller-owned key is untouched. The `foxtrot` and `signet`
+  CLIs now link libc to best-effort `mlock` their decoded key buffer out of swap and
+  `secureZero` the key (and decoded-hex bytes) on exit. The library module and the
+  `freestanding` primitives build remain libc-free. Output bytes and the public API are
+  unchanged.

@@ -8,6 +8,13 @@ is the master table.
 
 ## [Unreleased]
 
+### Changed
+
+- The `foxtrot` and `signet` CLIs now overwrite their decoded key buffer
+  (`Uint8Array.fill(0)`) after use. This is best-effort defense in depth, not a
+  guarantee: V8 may have copied the bytes, the `--key` string cannot be wiped, and
+  there is no memory locking. The browser demo is unaffected.
+
 ### Added
 
 - The `@foxtrot/ts` package: from-scratch ChaCha20 (`src/chacha.ts`), Poly1305

@@ -25,7 +25,13 @@
 //! ```
 
 #![cfg_attr(not(test), no_std)]
-#![forbid(unsafe_code)]
+// `deny`, not `forbid`: the crate is unsafe-free everywhere except one audited
+// helper. The compiler-resistant key wipe in `mod zeroize` needs
+// `core::ptr::write_volatile` (the one sound, dependency-free way to express a
+// store the optimizer must not elide), so that single function carries a
+// localized `#[allow(unsafe_code)]`. `forbid` cannot be locally relaxed, so we
+// use `deny`, which still rejects any other `unsafe` in the crate.
+#![deny(unsafe_code)]
 #![warn(missing_docs)]
 
 // The core is allocation-free: ChaCha20, Poly1305, and the AEAD `*_in_place`
@@ -38,3 +44,4 @@ extern crate alloc;
 pub mod chacha;
 pub mod chacha20poly1305;
 pub mod poly1305;
+mod zeroize;

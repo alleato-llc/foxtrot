@@ -62,6 +62,12 @@ def _unhex(s: str) -> bytes:
     return bytes.fromhex("".join(s.split()))
 
 
+def _wipe(buf: bytearray) -> None:
+    """Best-effort overwrite of a mutable secret buffer."""
+    for i in range(len(buf)):
+        buf[i] = 0
+
+
 def _parse_variant(name: str) -> Variant:
     try:
         return _VARIANTS[name]
@@ -148,7 +154,8 @@ def _run(args: list[str]) -> None:
     if not nonce_hex:
         raise _CliError("--nonce is required")
     try:
-        key = _unhex(key_hex)
+        # Hold the key in a mutable buffer so it can be wiped after use.
+        key = bytearray(_unhex(key_hex))
     except ValueError as e:
         raise _CliError(f"key: {e}")
     if len(key) != 32:
@@ -183,6 +190,9 @@ def _run(args: list[str]) -> None:
         )
     except AuthError:
         raise _CliError("authentication failed")
+    finally:
+        # Best-effort wipe of the key buffer we own (see README on limitations).
+        _wipe(key)
 
     _write_output(out_path, output)
 

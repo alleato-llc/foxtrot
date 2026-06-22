@@ -132,6 +132,11 @@ function main(argv: string[]): void {
     }
     if (e instanceof AuthError) fail("authentication failed");
     throw e;
+  } finally {
+    // Best-effort: overwrite the decoded key buffer. This is weak in a GC runtime
+    // (V8 may have copied the bytes, and the --key string cannot be wiped); there
+    // is no memory locking. Defense in depth, not a guarantee.
+    key.fill(0);
   }
 
   if (outPath === undefined) process.stdout.write(output);

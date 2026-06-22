@@ -8,6 +8,8 @@
 #include "foxtrot/chacha.h"
 #include "foxtrot/poly1305.h"
 
+#include "secmem.h"
+
 size_t foxtrot_nonce_size(foxtrot_variant v) {
     return v == FOXTROT_XCHACHA20_POLY1305 ? 24 : 12;
 }
@@ -93,6 +95,12 @@ foxtrot_result foxtrot_seal_in_place(foxtrot_variant v, const uint8_t key[32],
     poly_key(k, n, rounds, otk);
     foxtrot_chacha_apply(k, 1, n, rounds, buf, buf_len);
     compute_tag(otk, aad, aad_len, buf, buf_len, tag);
+
+    /* Defense in depth: zero the transient derived key material (the one-time
+     * Poly1305 key and the library-local inner key, which is the XChaCha20 subkey or
+     * a copy of the caller's key). The caller's own key argument is left untouched. */
+    foxtrot_wipe(otk, sizeof(otk));
+    foxtrot_wipe(k, sizeof(k));
     return FOXTROT_OK;
 }
 
@@ -107,8 +115,17 @@ foxtrot_result foxtrot_open_in_place(foxtrot_variant v, const uint8_t key[32],
 
     poly_key(k, n, rounds, otk);
     compute_tag(otk, aad, aad_len, buf, buf_len, expected);
-    if (!ct_eq16(expected, tag)) return FOXTROT_ERR_AUTH;
+    if (!ct_eq16(expected, tag)) {
+        foxtrot_wipe(otk, sizeof(otk));
+        foxtrot_wipe(k, sizeof(k));
+        return FOXTROT_ERR_AUTH;
+    }
     foxtrot_chacha_apply(k, 1, n, rounds, buf, buf_len);
+
+    /* Defense in depth: zero the transient derived key material. The caller's key
+     * argument is left untouched. */
+    foxtrot_wipe(otk, sizeof(otk));
+    foxtrot_wipe(k, sizeof(k));
     return FOXTROT_OK;
 }
 
@@ -136,11 +153,20 @@ foxtrot_result foxtrot_open(foxtrot_variant v, const uint8_t key[32],
 
     poly_key(k, n, rounds, otk);
     compute_tag(otk, aad, aad_len, ciphertext, ciphertext_len, expected);
-    if (!ct_eq16(expected, tag)) return FOXTROT_ERR_AUTH;
+    if (!ct_eq16(expected, tag)) {
+        foxtrot_wipe(otk, sizeof(otk));
+        foxtrot_wipe(k, sizeof(k));
+        return FOXTROT_ERR_AUTH;
+    }
 
     if (out != ciphertext) {
         for (size_t i = 0; i < ciphertext_len; i++) out[i] = ciphertext[i];
     }
     foxtrot_chacha_apply(k, 1, n, rounds, out, ciphertext_len);
+
+    /* Defense in depth: zero the transient derived key material. The caller's key
+     * argument is left untouched. */
+    foxtrot_wipe(otk, sizeof(otk));
+    foxtrot_wipe(k, sizeof(k));
     return FOXTROT_OK;
 }

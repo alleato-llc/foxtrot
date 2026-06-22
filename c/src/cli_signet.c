@@ -9,8 +9,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 
 #include "foxtrot/poly1305.h"
+
+#include "secmem.h"
 
 #define VERSION "0.1.0"
 
@@ -161,6 +164,9 @@ int main(int argc, char **argv) {
         err("key must be 32 bytes");
         goto done;
     }
+    /* Best-effort: lock the key bytes out of swap for the duration. If mlock fails
+     * (permissions, RLIMIT_MEMLOCK), continue silently; never fail on this. */
+    (void)mlock(key, key_len);
     if (verify_hex) {
         if (unhex(verify_hex, &expected, &expected_len) != 0) {
             err("verify: invalid hex");
@@ -190,6 +196,12 @@ int main(int argc, char **argv) {
     rc = 0;
 
 done:
+    if (key) {
+        /* Wipe the decoded one-time key (compiler-resistant) and release the swap
+         * lock before freeing. munlock pairs with the best-effort mlock above. */
+        foxtrot_wipe(key, key_len);
+        munlock(key, key_len);
+    }
     free(key);
     free(expected);
     free(message);

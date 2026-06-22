@@ -81,3 +81,13 @@ complete break. `signet` exposes the raw primitive; for general use prefer the
 `foxtrot` AEAD, which derives a fresh one-time key per message.
 
 Both binaries accept `-h`/`--help` and `--version`.
+
+## Secret-memory hygiene
+
+The library zeroizes its transient derived key material (the one-time Poly1305 key
+and the XChaCha20/inner key) after sealing or opening, using a compiler-resistant
+volatile-pointer wipe; it never touches the caller-owned key argument. Both CLIs
+wipe their decoded 32-byte key buffer before exit and `mlock` it (best-effort, POSIX
+`<sys/mman.h>`) to keep it out of swap, continuing silently if the lock is refused.
+This is defense in depth, not a guarantee: stack temporaries and OS copies may still
+linger, and `mlock` failure is ignored.

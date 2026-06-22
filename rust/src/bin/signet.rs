@@ -80,9 +80,14 @@ fn run() -> Result<bool, String> {
         i += 1;
     }
 
-    let key = fixed::<32>(&unhex(&key_hex.ok_or("--key is required")?)?, "key")?;
+    let mut key_bytes = unhex(&key_hex.ok_or("--key is required")?)?;
+    let mut key = fixed::<32>(&key_bytes, "key")?;
+    // The decoded-hex intermediate also held the raw key; wipe it now.
+    wipe(&mut key_bytes);
     let message = read_input(in_path.as_deref())?;
     let tag = mac(&key, &message);
+    // The 32-byte key buffer has served its purpose; wipe it.
+    wipe(&mut key);
 
     match verify_hex {
         Some(h) => {
@@ -142,6 +147,20 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
         diff |= x ^ y;
     }
     diff == 0
+}
+
+/// Compiler-resistant zeroing of a byte buffer: volatile per-byte writes plus a
+/// `SeqCst` compiler fence so the stores are not optimized away. Best-effort
+/// (no mlock; the bytes may already have been copied or swapped).
+fn wipe(buf: &mut [u8]) {
+    for byte in buf.iter_mut() {
+        // SAFETY: `byte` is a valid, aligned, exclusively-owned pointer to one
+        // initialized `u8`; `write_volatile` only makes the store un-elidable.
+        unsafe {
+            std::ptr::write_volatile(byte, 0);
+        }
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
 }
 
 /// Convert a byte slice into a fixed-size array, erroring on a length mismatch.

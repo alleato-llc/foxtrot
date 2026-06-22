@@ -16,13 +16,16 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
 
-    // The two CLIs.
+    // The two CLIs. They link libc only to mlock the decoded key buffer (keep it
+    // out of swap); the foxtrot library module itself stays libc-free and the
+    // freestanding primitives build does not link libc.
     const foxtrot_exe = b.addExecutable(.{
         .name = "foxtrot",
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/cli_foxtrot.zig"),
             .target = target,
             .optimize = optimize,
+            .link_libc = true,
             .imports = &.{.{ .name = "foxtrot", .module = foxtrot_mod }},
         }),
     });
@@ -34,6 +37,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/cli_signet.zig"),
             .target = target,
             .optimize = optimize,
+            .link_libc = true,
             .imports = &.{.{ .name = "foxtrot", .module = foxtrot_mod }},
         }),
     });
