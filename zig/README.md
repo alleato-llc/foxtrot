@@ -20,6 +20,9 @@ cross-compatible: any port's CLI output decrypts with any other port's CLI.
   (`Poly1305.init`/`update`/`finalize`) and one-shot (`mac`).
 - `src/chacha20poly1305.zig` - the AEAD family: `seal`/`open` (allocating) and
   `sealInPlace`/`openInPlace` (allocation-free), selected by a `Variant`.
+- `src/stream.zig` - the FXS1 chunked streaming format (`StreamEncryptor`,
+  `StreamDecryptor`, header encode/decode), layered on `seal`/`open`. Uses an
+  allocator, so it is not part of the freestanding primitives set.
 - `src/root.zig` - the public `foxtrot` module re-exporting the above.
 - `src/primitives.zig` - ChaCha + Poly1305 only, for the bare-metal build.
 - `src/cli_foxtrot.zig`, `src/cli_signet.zig` - the two CLIs.
@@ -60,8 +63,19 @@ foxtrot <encrypt|decrypt> --key <hex> --nonce <hex> [--variant <name>] [--aad <h
 
 `--variant` is `chacha8|chacha12|chacha20|xchacha20` (default `chacha20`). `--key` is
 32 bytes (64 hex chars), `--nonce` is 12 bytes (24 hex chars), or 24 bytes (48 hex
-chars) for `xchacha20`. `encrypt` writes the ciphertext followed by the 16-byte tag;
-`decrypt` expects the same. Input and output default to stdin and stdout.
+chars) for `xchacha20`. Input and output default to stdin and stdout.
+
+The on-disk layout is the FXS1 chunked streaming format: a 9-byte header
+(`"FXS1" || variant || chunkSize`) followed by 64 KiB plaintext chunks, each one an
+ordinary ChaCha-Poly1305 AEAD message over a per-file subkey with a counter nonce
+(see `src/stream.zig` and the project `STREAMING_SPEC.md`). Both directions run in
+constant memory and work on pipes: `encrypt` writes the header then each chunk's
+`ciphertext || tag` as it is sealed, and `decrypt` verifies each chunk before
+releasing its plaintext, deleting the `--out` file and exiting 1 on an authentication
+failure. The Rust, Go, and TypeScript foxtrot CLIs use the identical FXS1 format, so
+their outputs decrypt across all ports. This replaces the older bare `ct || tag`
+single-message CLI layout; the `seal`/`open` primitive (still pinned to the RFC
+vectors) is now the per-chunk primitive.
 
 `signet` is the Poly1305 one-time MAC tool:
 

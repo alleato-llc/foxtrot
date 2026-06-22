@@ -145,7 +145,7 @@ const cmpRows = [
       <h3 class="demo-heading">Encrypt and decrypt</h3>
       <p class="sub">
         Seal a message under a variant, key, and nonce, then open it back. The
-        output is ciphertext followed by the 16-byte tag, the same framing the CLIs
+        output is a complete FXS1 file, the same chunked streaming format the CLIs
         read, so it decrypts with <code>foxtrot decrypt</code> and vice versa.
       </p>
       <Demo client:only="preact" />
@@ -219,6 +219,18 @@ const cmpRows = [
               1 onward encrypts the data, and the tag authenticates the associated
               data and ciphertext with their lengths. The tag comparison is
               constant-time.
+            </span>
+          </div>
+        </div>
+        <div class="layer">
+          <div>
+            <b>The CLIs stream it (FXS1).</b>
+            <span>
+              {" "}For files larger than memory, the tools wrap the AEAD in a chunked
+              format: 64 KiB segments, each its own authenticated message under a
+              per-file subkey, with a last-segment marker. Encrypt and decrypt both
+              run in constant memory, and each chunk is verified before its plaintext
+              is released, so a truncated or tampered stream is caught mid-file.
             </span>
           </div>
         </div>
@@ -314,9 +326,10 @@ const cmpRows = [
         out of swap; the garbage-collected runtimes manage only a best-effort
         overwrite (Haskell's immutable buffers cannot be wiped at all). It is defense
         in depth, not a guarantee, and the page does not claim otherwise. foxtrot
-        takes a raw key (there is no password or key-derivation step) and works in
-        memory rather than streaming, the same for every port, so those are stated
-        here rather than given uniform columns. The browser demo runs the Rust core
+        takes a raw key (there is no password or key-derivation step), the same for
+        every port, so that is stated here rather than given a uniform column. Every
+        port streams encrypt and decrypt in constant memory over the chunked FXS1
+        format, so arbitrarily large files work. The browser demo runs the Rust core
         as WebAssembly; the reduced-round variants are pinned only by cross-port
         agreement, a weaker bar than the standard ones.
       </p>
@@ -329,13 +342,14 @@ const cmpRows = [
       <p class="sub">
         The reference build is the Rust crate in <code>rust/</code>. The eight other
         ports build the same <code>foxtrot</code> and <code>signet</code> commands
-        over the same framing (see the comparison above).
+        over the same FXS1 format (see the comparison above), streaming large files
+        in constant memory.
       </p>
       <pre class="snippet mono"><code>cd rust
 cargo build --release
 
-# encrypt a file with ChaCha20-Poly1305 (output is ciphertext then a 16-byte tag)
-target/release/foxtrot encrypt --key &lt;64 hex&gt; --nonce &lt;24 hex&gt; --in notes.txt --out notes.enc
+# encrypt a file with ChaCha20-Poly1305 (output is a chunked FXS1 stream)
+target/release/foxtrot encrypt --key &lt;64 hex&gt; --nonce &lt;24 hex&gt; --in notes.txt --out notes.fxs
 
 # tag a message with the Poly1305 one-time MAC
 target/release/signet --key &lt;64 hex&gt; --in notes.txt</code></pre>

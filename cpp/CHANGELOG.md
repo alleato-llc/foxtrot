@@ -7,8 +7,30 @@ the C++-specific details. Format: [Keep a Changelog](https://keepachangelog.com/
 
 ## [Unreleased]
 
+### Added
+
+- FXS1 chunked streaming format (`foxtrot::stream`): `encode_header`/`decode_header`,
+  `StreamEncryptor` (`header`/`update`/`finalize`), and `StreamDecryptor`
+  (`decrypt_chunk`). A file is a 9-byte header (`"FXS1" || variant || chunkSize u32
+  BE`, chunkSize 65536) followed by per-chunk AEAD segments (`ct || 16-byte tag`)
+  over a per-file `hchacha20`-derived subkey, with a `counter (11 bytes BE) ||
+  lastFlag` nonce and the header + user AAD bound into chunk 0. The one-shot
+  `seal`/`open` stay the unchanged per-chunk primitive (still pinned to the RFC
+  vectors). New `Error::MalformedStream` for a bad header, variant mismatch, or
+  truncated segment. Byte-for-byte compatible with the Rust/Go/TypeScript ports.
+- Streaming tests: round-trips at sizes around the chunk boundary
+  (chunkSize-1/chunkSize/chunkSize+1/2x/3x+123), empty input, exact-multiple (no
+  extra trailing segment), truncation and tamper detection, update-chunking
+  independence, header validation, and the four FXS1 cross-port encrypt fixtures.
+
 ### Changed
 
+- The `foxtrot` CLI now reads and writes the FXS1 chunked streaming format instead of
+  the bare `ciphertext || tag` layout. Both directions stream in constant memory and
+  work on pipes: `encrypt` writes the header then each sealed chunk as it is produced;
+  `decrypt` verifies each chunk before releasing its plaintext, using one-segment
+  look-ahead to mark the last, and on authentication failure removes the `--out` file
+  and exits 1 with `foxtrot: authentication failed`. `signet` is unchanged.
 - Secret-memory hygiene: the library now zeroes its transient derived secrets (the
   one-time Poly1305 key and, for XChaCha20, the HChaCha20 inner key) after use in
   `seal`/`open` via a compiler-resistant volatile wipe, and the `foxtrot`/`signet`

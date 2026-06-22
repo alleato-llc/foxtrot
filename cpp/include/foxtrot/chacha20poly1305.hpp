@@ -37,8 +37,9 @@ enum class Variant : int {
 
 // Error reported by the AEAD operations.
 enum class Error {
-    Open,       // authentication failed (wrong key, AAD, or tampering).
-    NonceSize,  // the nonce length does not match the variant.
+    Open,            // authentication failed (wrong key, AAD, or tampering).
+    NonceSize,       // the nonce length does not match the variant.
+    MalformedStream, // an FXS1 stream has a bad header or a truncated segment.
 };
 
 // nonce_size returns the nonce length the variant expects (12, or 24 for XChaCha20).

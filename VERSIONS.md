@@ -39,11 +39,11 @@ tracks each component from there.
   new optional feature).
 - **PATCH** - fixes and doc-only changes that do not alter behavior or output.
 
-A port's version moves independently, but the **variant set and the AEAD output
-framing** are the shared contract: the four variants (`chacha8`, `chacha12`,
-`chacha20`, `xchacha20`) must agree byte-for-byte, and the `foxtrot` CLI writes
-ciphertext followed by the 16-byte tag, so a file written by any port's CLI must
-decrypt with every other port's CLI. That cross-compatibility is the one thing no port
+A port's version moves independently, but the **variant set and the CLI file format**
+are the shared contract: the four variants (`chacha8`, `chacha12`, `chacha20`,
+`xchacha20`) must agree byte-for-byte, and the `foxtrot` CLI writes the chunked
+`FXS1` streaming format, so a file written by any port's CLI must decrypt with every
+other port's CLI. That cross-compatibility is the one thing no port
 may break on its own. ChaCha20-Poly1305 (RFC 8439) and XChaCha20-Poly1305/HChaCha20
 (`draft-irtf-cfrg-xchacha-03`) are pinned to published vectors; the reduced-round
 ChaCha8/12 variants have no official vectors, so the Rust reference defines their

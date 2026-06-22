@@ -7,8 +7,35 @@ C-specific details. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
 
 ## [Unreleased]
 
+### Added
+
+- FXS1 chunked streaming format (`foxtrot/stream.h`, `src/stream.c`): the STREAM
+  construction over the existing one-shot ChaCha-Poly1305 primitive. A file is a
+  9-byte header (`"FXS1" || variant || chunkSize=65536 u32 BE`) followed by 64 KiB
+  plaintext chunks, each sealed over a per-file subkey (`HChaCha20(key, H)`) with a
+  per-chunk nonce of `counter (11 bytes BE) || lastFlag`; segment 0 authenticates
+  `header || userAad`. New API: `foxtrot_fxs1_encode_header`/`_decode_header`, an
+  encryptor (`foxtrot_fxs1_encryptor_init`/`_update`/`_finalize`/`_wipe`) and a
+  decryptor (`foxtrot_fxs1_decryptor_init`/`foxtrot_fxs1_decrypt_chunk`/`_wipe`). The
+  layer is hosted but allocation-free (fixed-size subkey, counter, and chunk buffer)
+  and is excluded from the freestanding target; the primitives stay freestanding-safe.
+- `FOXTROT_ERR_MALFORMED` result code for malformed FXS1 streams (bad header, unknown
+  variant, header-vs-`--variant` mismatch, or a segment too short to hold a tag).
+- FXS1 tests in `tests/test_foxtrot.c`: the four single-chunk cross-port fixtures,
+  round-trips at chunkSize-1/cs/cs+1/2cs/3cs+123 and empty for every variant, the
+  exact-multiple no-extra-segment rule, `update()` chunking independence, and
+  truncation/tamper/wrong-AAD detection. The existing RFC vector tests stay green.
+
 ### Changed
 
+- The `foxtrot` CLI now reads and writes the FXS1 streaming format instead of the bare
+  `ciphertext || tag` layout. Both directions stream in constant memory and work on
+  pipes: `encrypt` writes the header then each chunk's `ct || tag` from 64 KiB read
+  loops; `decrypt` reads the 9-byte header then `(chunkSize + 16)`-byte segments with
+  one-segment look-ahead to mark the last, verifying each chunk before writing it, and
+  on authentication failure removes the `--out` file and exits 1 with
+  `foxtrot: authentication failed`. Flags, `--version`, and `--help` are unchanged;
+  `signet` is unchanged. The key wipe and best-effort `mlock` are preserved.
 - Secret-memory hygiene: the AEAD now wipes its transient derived key material (the
   one-time Poly1305 key and the inner/XChaCha20 key) after seal/open with a
   compiler-resistant volatile wipe (`src/secmem.h`, freestanding-safe), leaving the

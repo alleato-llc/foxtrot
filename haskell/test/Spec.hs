@@ -1,3 +1,5 @@
+{-# LANGUAGE BangPatterns #-}
+
 -- | The foxtrot test suite: a small assert-based runner (no test framework
 -- dependency) covering all required cases plus the cross-port CLI fixtures.
 -- Exits non-zero on any failure.
@@ -14,6 +16,7 @@ import           System.Exit            (exitFailure)
 import qualified Foxtrot.ChaCha         as C
 import qualified Foxtrot.ChaChaPoly1305 as A
 import qualified Foxtrot.Poly1305       as P
+import qualified Foxtrot.Stream         as S
 
 main :: IO ()
 main = do
@@ -185,6 +188,78 @@ runTests check = do
   check "13. seal is deterministic"
     (A.seal A.ChaCha20Poly1305 ak an aad apt == A.seal A.ChaCha20Poly1305 ak an aad apt)
 
+  -- 14. FXS1 streaming (pure chunk helpers, mirroring the IO driver's framing).
+  let sk = h "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      sAad = h "f0f1f2f3"
+      sNonce v = B.replicate (A.nonceSize v) 0
+      sVars = [A.ChaCha8Poly1305, A.ChaCha12Poly1305, A.ChaCha20Poly1305, A.XChaCha20Poly1305]
+      cs = S.chunkSize
+      -- Header validation.
+      hdrOk v = S.decodeHeader (S.encodeHeader v) == Right (S.Header v cs)
+  check "14a. FXS1 header round-trips for all variants" (all hdrOk sVars)
+  check "14b. FXS1 header rejects bad magic"
+    (isLeft (S.decodeHeader (h "5858585802000100" `B.append` B.singleton 0)))
+  check "14c. FXS1 header rejects unknown variant"
+    (isLeft (S.decodeHeader (S.magic `B.append` h "ff00010000")))
+  check "14d. FXS1 header rejects short input"
+    (isLeft (S.decodeHeader (S.magic `B.append` h "02")))
+
+  -- 14e. Round-trips across the chunk boundary, for every variant.
+  let sizes = [cs - 1, cs, cs + 1, 2 * cs, 3 * cs + 123, 0]
+      sPt n = B.pack [ fromIntegral (i `mod` 251) | i <- [0 .. n - 1] ]
+  forM_ sVars $ \v ->
+    forM_ sizes $ \n -> do
+      let pt = sPt n
+          file = streamEncryptPure v sk (sNonce v) sAad pt
+      check ("14e. " ++ show v ++ " stream round-trip size " ++ show n)
+        (streamDecryptPure v sk (sNonce v) sAad file == Right pt)
+
+  -- 14f. Empty plaintext is exactly one empty final segment (header + tag).
+  let emptyFile = streamEncryptPure A.ChaCha20Poly1305 sk (sNonce A.ChaCha20Poly1305) sAad B.empty
+  check "14f. FXS1 empty == header + one empty final segment"
+    (B.length emptyFile == S.headerLen + S.tagLen)
+
+  -- 14g. Exact multiple of chunkSize: no extra empty trailing segment.
+  let exactPt = sPt (2 * cs)
+      exactFile = streamEncryptPure A.ChaCha20Poly1305 sk (sNonce A.ChaCha20Poly1305) sAad exactPt
+  check "14g. FXS1 exact-multiple has exactly two segments"
+    (B.length exactFile == S.headerLen + 2 * (cs + S.tagLen))
+  check "14g. FXS1 exact-multiple round-trips"
+    (streamDecryptPure A.ChaCha20Poly1305 sk (sNonce A.ChaCha20Poly1305) sAad exactFile == Right exactPt)
+
+  -- 14h. Truncation detected: dropping the final segment fails decrypt.
+  let truncPt = sPt (2 * cs + 7)
+      truncFile = streamEncryptPure A.ChaCha20Poly1305 sk (sNonce A.ChaCha20Poly1305) sAad truncPt
+      truncated = B.take (S.headerLen + 2 * (cs + S.tagLen)) truncFile
+  check "14h. FXS1 truncation (dropped final segment) detected"
+    (isLeft (streamDecryptPure A.ChaCha20Poly1305 sk (sNonce A.ChaCha20Poly1305) sAad truncated))
+  check "14h. FXS1 chopped trailing byte detected"
+    (isLeft (streamDecryptPure A.ChaCha20Poly1305 sk (sNonce A.ChaCha20Poly1305) sAad
+              (B.take (B.length truncFile - 1) truncFile)))
+
+  -- 14i. Tamper detected: flipping a byte anywhere fails decrypt.
+  let tamPt = sPt (cs + 50)
+      tamFile = streamEncryptPure A.ChaCha20Poly1305 sk (sNonce A.ChaCha20Poly1305) sAad tamPt
+      flipAt i bs = let (a, b) = B.splitAt i bs
+                    in a `B.append` B.cons (B.head b `xor` 1) (B.tail b)
+      tamDec f = streamDecryptPure A.ChaCha20Poly1305 sk (sNonce A.ChaCha20Poly1305) sAad f
+  check "14i. FXS1 tamper in first ciphertext detected" (isLeft (tamDec (flipAt (S.headerLen + 5) tamFile)))
+  check "14i. FXS1 tamper in header (variant byte) detected" (isLeft (tamDec (flipAt 4 tamFile)))
+  check "14i. FXS1 tamper in final tag detected" (isLeft (tamDec (flipAt (B.length tamFile - 1) tamFile)))
+
+  -- 14j. FXS1 single-chunk known-answer (the cross-port fixtures).
+  let sfpt = h "666f7874726f742063726f73732d706f727420766563746f72"
+      sfix v want = check ("14j. FXS1 fixture " ++ show v)
+        (toHex (streamEncryptPure v sk (sNonce v) sAad sfpt) == want)
+  sfix A.ChaCha8Poly1305
+    "465853310000010000a5a89a9115e9639dbb0ffb96a63ed5bf865079f10e76af7371c7a52442ca2363433ed3266a62442abe"
+  sfix A.ChaCha12Poly1305
+    "465853310100010000cf97beb03cdd2958c7c4243c46b4e5f7b3215295d4cb47ab02503996c3e65de25b01235bffd5631050"
+  sfix A.ChaCha20Poly1305
+    "465853310200010000231ba5c592d842d21d45a820475335c03b02e2026e86df4f620be7bd1d260fd70b991543b30845c5f3"
+  sfix A.XChaCha20Poly1305
+    "465853310300010000231ba5c592d842d21d45a820475335c03b02e2026e86df4f6299cd618d08c1ff5a10f88a24e7947cdb"
+
   -- Cross-port CLI fixtures: encrypt output (ciphertext||tag).
   let fk = h "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
       f12n = h "000000000000000000000000"
@@ -209,6 +284,54 @@ runTests check = do
 isLeft :: Either a b -> Bool
 isLeft (Left _) = True
 isLeft _        = False
+
+-- Pure FXS1 encrypt over the chunk helpers, framing exactly as the IO driver:
+-- header, then chunkSize-byte chunks holding back the trailing bytes so the
+-- last chunk (0..chunkSize) carries lastFlag=1. Always one final segment.
+streamEncryptPure :: A.Variant -> B.ByteString -> B.ByteString -> B.ByteString
+                  -> B.ByteString -> B.ByteString
+streamEncryptPure variant key nonce aad plaintext =
+  case S.deriveSubkey variant key nonce of
+    Left e       -> error ("deriveSubkey: " ++ e)
+    Right subkey ->
+      let header = S.encodeHeader variant
+          cs     = S.chunkSize
+          go !counter cur =
+            if B.length cur <= cs
+              then [seal1 subkey header counter True cur]
+              else let (full, rest) = B.splitAt cs cur
+                   in seal1 subkey header counter False full : go (counter + 1) rest
+      in B.concat (header : go 0 plaintext)
+  where
+    seal1 subkey header counter isLast dat =
+      case S.sealChunk variant subkey header aad counter isLast dat of
+        Left e  -> error ("sealChunk: " ++ e)
+        Right s -> s
+
+-- Pure FXS1 decrypt over the chunk helpers, with the same one-segment look-ahead
+-- the IO driver uses: a segment is last iff no more bytes follow it.
+streamDecryptPure :: A.Variant -> B.ByteString -> B.ByteString -> B.ByteString
+                  -> B.ByteString -> Either String B.ByteString
+streamDecryptPure variant key nonce aad file =
+  let (header, body) = B.splitAt S.headerLen file
+  in case S.decodeHeader header of
+       Left e -> Left e
+       Right (S.Header hv cs) ->
+         if hv /= variant
+           then Left "variant mismatch"
+           else case S.deriveSubkey variant key nonce of
+                  Left e       -> Left e
+                  Right subkey -> go subkey header (cs + S.tagLen) 0 body []
+  where
+    go subkey header segLen !counter remaining acc =
+      let (segment, rest) = B.splitAt segLen remaining
+          isLast = B.null rest
+      in case S.openChunk variant subkey header aad counter isLast segment of
+           Left e   -> Left e
+           Right pt ->
+             if isLast
+               then Right (B.concat (reverse (pt : acc)))
+               else go subkey header segLen (counter + 1) rest (pt : acc)
 
 flipByte0 :: B.ByteString -> B.ByteString
 flipByte0 bs

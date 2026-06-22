@@ -13,6 +13,7 @@
 #include "foxtrot/chacha.h"
 #include "foxtrot/chacha20poly1305.h"
 #include "foxtrot/poly1305.h"
+#include "foxtrot/stream.h"
 
 static int g_pass = 0, g_fail = 0;
 
@@ -408,6 +409,279 @@ static void test_cross_port_fixtures(void) {
     check(eq_hex(tag, 16, "83cd6bfd223adbc282d0066c8cc53223"), "fixture signet tag");
 }
 
+/* ---- FXS1 chunked streaming format ---- */
+
+static const uint8_t FXS_KEY[32] = {
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+    0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f};
+static const uint8_t FXS_AAD[4] = {0xf0, 0xf1, 0xf2, 0xf3};
+
+static size_t fxs_nonce_len(foxtrot_variant v) { return foxtrot_nonce_size(v); }
+
+/* Encrypt a whole buffer into file (caller-owned, large enough) feeding the
+ * encryptor in `step`-byte updates. Returns the file length, or (size_t)-1 on error. */
+static size_t fxs_encrypt(foxtrot_variant v, const uint8_t *aad, size_t aad_len,
+                          const uint8_t *pt, size_t pt_len, size_t step, uint8_t *file) {
+    uint8_t nonce[24] = {0};
+    foxtrot_fxs1_encryptor enc;
+    uint8_t header[FOXTROT_FXS1_HEADER_LEN];
+    if (foxtrot_fxs1_encryptor_init(&enc, v, FXS_KEY, nonce, fxs_nonce_len(v), aad, aad_len,
+                                    header) != FOXTROT_OK)
+        return (size_t)-1;
+    size_t flen = 0;
+    memcpy(file, header, FOXTROT_FXS1_HEADER_LEN);
+    flen += FOXTROT_FXS1_HEADER_LEN;
+    uint8_t *outbuf = malloc(FOXTROT_FXS1_CHUNK_SIZE + FOXTROT_TAG_SIZE);
+    if (step == 0) step = pt_len ? pt_len : 1;
+    for (size_t off = 0; off < pt_len;) {
+        size_t take = pt_len - off < step ? pt_len - off : step;
+        size_t produced = 0;
+        foxtrot_fxs1_encryptor_update(&enc, pt + off, take, outbuf, &produced);
+        memcpy(file + flen, outbuf, produced);
+        flen += produced;
+        off += take;
+    }
+    size_t produced = 0;
+    foxtrot_fxs1_encryptor_finalize(&enc, outbuf, &produced);
+    memcpy(file + flen, outbuf, produced);
+    flen += produced;
+    foxtrot_fxs1_encryptor_wipe(&enc);
+    free(outbuf);
+    return flen;
+}
+
+/* Decrypt a whole FXS1 file with one-segment look-ahead (like the CLI). Returns the
+ * plaintext length on success, or (size_t)-1 on any error (malformed/auth). */
+static size_t fxs_decrypt(foxtrot_variant v, const uint8_t *aad, size_t aad_len,
+                          const uint8_t *file, size_t flen, uint8_t *out) {
+    if (flen < FOXTROT_FXS1_HEADER_LEN) return (size_t)-1;
+    uint8_t nonce[24] = {0};
+    foxtrot_fxs1_decryptor dec;
+    if (foxtrot_fxs1_decryptor_init(&dec, (int)v, FXS_KEY, nonce, fxs_nonce_len(v), file,
+                                    FOXTROT_FXS1_HEADER_LEN, aad, aad_len) != FOXTROT_OK)
+        return (size_t)-1;
+    const size_t seg = FOXTROT_FXS1_SEGMENT_LEN;
+    const uint8_t *body = file + FOXTROT_FXS1_HEADER_LEN;
+    size_t blen = flen - FOXTROT_FXS1_HEADER_LEN;
+    size_t outlen = 0;
+    size_t off = 0;
+    /* At least one segment must be present (even empty plaintext has one). */
+    if (blen == 0) {
+        foxtrot_fxs1_decryptor_wipe(&dec);
+        return (size_t)-1;
+    }
+    for (;;) {
+        size_t take = blen - off < seg ? blen - off : seg;
+        int is_last = (off + take) >= blen;
+        size_t pt_len = 0;
+        foxtrot_result r =
+            foxtrot_fxs1_decrypt_chunk(&dec, body + off, take, is_last, out + outlen, &pt_len);
+        if (r != FOXTROT_OK) {
+            foxtrot_fxs1_decryptor_wipe(&dec);
+            return (size_t)-1;
+        }
+        outlen += pt_len;
+        off += take;
+        if (is_last) break;
+    }
+    foxtrot_fxs1_decryptor_wipe(&dec);
+    return outlen;
+}
+
+static const foxtrot_variant FXS_ALL[4] = {FOXTROT_CHACHA8_POLY1305, FOXTROT_CHACHA12_POLY1305,
+                                           FOXTROT_CHACHA20_POLY1305, FOXTROT_XCHACHA20_POLY1305};
+
+/* 14. FXS1 single-chunk known-answer: the spec's fixtures for all four variants. */
+static void test_fxs1_fixtures(void) {
+    const char *pt = "foxtrot cross-port vector";
+    size_t len = strlen(pt);
+    struct {
+        foxtrot_variant v;
+        const char *name;
+        const char *expect;
+    } cases[4] = {
+        {FOXTROT_CHACHA8_POLY1305, "14. FXS1 fixture chacha8",
+         "465853310000010000a5a89a9115e9639dbb0ffb96a63ed5bf865079f10e76af7371c7a52442ca2363433ed3266a62442abe"},
+        {FOXTROT_CHACHA12_POLY1305, "14. FXS1 fixture chacha12",
+         "465853310100010000cf97beb03cdd2958c7c4243c46b4e5f7b3215295d4cb47ab02503996c3e65de25b01235bffd5631050"},
+        {FOXTROT_CHACHA20_POLY1305, "14. FXS1 fixture chacha20",
+         "465853310200010000231ba5c592d842d21d45a820475335c03b02e2026e86df4f620be7bd1d260fd70b991543b30845c5f3"},
+        {FOXTROT_XCHACHA20_POLY1305, "14. FXS1 fixture xchacha20",
+         "465853310300010000231ba5c592d842d21d45a820475335c03b02e2026e86df4f6299cd618d08c1ff5a10f88a24e7947cdb"},
+    };
+    for (int i = 0; i < 4; i++) {
+        uint8_t file[128];
+        size_t flen =
+            fxs_encrypt(cases[i].v, FXS_AAD, 4, (const uint8_t *)pt, len, len, file);
+        check(flen != (size_t)-1 && eq_hex(file, flen, cases[i].expect), cases[i].name);
+        /* And it decrypts back. */
+        uint8_t out[64];
+        size_t ol = fxs_decrypt(cases[i].v, FXS_AAD, 4, file, flen, out);
+        check(ol == len && memcmp(out, pt, len) == 0, "14. FXS1 fixture decrypt round-trip");
+    }
+}
+
+/* 15. FXS1 round-trips across chunk boundaries for every variant, plus empty. */
+static void test_fxs1_round_trips(void) {
+    size_t cs = FOXTROT_FXS1_CHUNK_SIZE;
+    size_t sizes[6] = {0, cs - 1, cs, cs + 1, 2 * cs, 3 * cs + 123};
+    size_t maxpt = 3 * cs + 123;
+    uint8_t *pt = malloc(maxpt ? maxpt : 1);
+    /* file capacity: each chunk adds a 16-byte tag, plus the 9-byte header. */
+    size_t maxsegs = maxpt / cs + 1;
+    uint8_t *file = malloc(FOXTROT_FXS1_HEADER_LEN + maxpt + maxsegs * FOXTROT_TAG_SIZE);
+    uint8_t *out = malloc(maxpt ? maxpt : 1);
+    for (size_t i = 0; i < maxpt; i++) pt[i] = (uint8_t)(i % 251);
+
+    int ok = 1;
+    for (int vi = 0; vi < 4; vi++) {
+        foxtrot_variant v = FXS_ALL[vi];
+        for (int si = 0; si < 6; si++) {
+            size_t n = sizes[si];
+            size_t flen = fxs_encrypt(v, FXS_AAD, 4, pt, n, cs, file);
+            if (flen == (size_t)-1) { ok = 0; continue; }
+            size_t ol = fxs_decrypt(v, FXS_AAD, 4, file, flen, out);
+            if (ol != n || memcmp(out, pt, n) != 0) ok = 0;
+        }
+    }
+    check(ok, "15. FXS1 round-trips at chunkSize-1/cs/cs+1/2cs/3cs+123 and empty (all variants)");
+
+    /* Empty plaintext = exactly one empty final segment (header + 16-byte tag). */
+    size_t ef = fxs_encrypt(FOXTROT_CHACHA20_POLY1305, FXS_AAD, 4, pt, 0, cs, file);
+    check(ef == FOXTROT_FXS1_HEADER_LEN + FOXTROT_TAG_SIZE, "15. FXS1 empty = header + one tag");
+
+    free(pt);
+    free(file);
+    free(out);
+}
+
+/* 16. Exact multiple of chunkSize: exactly N segments, no extra empty trailing one. */
+static void test_fxs1_exact_multiple(void) {
+    size_t cs = FOXTROT_FXS1_CHUNK_SIZE;
+    size_t n = 2 * cs;
+    uint8_t *pt = malloc(n);
+    uint8_t *file = malloc(FOXTROT_FXS1_HEADER_LEN + n + 2 * FOXTROT_TAG_SIZE);
+    uint8_t *out = malloc(n);
+    for (size_t i = 0; i < n; i++) pt[i] = (uint8_t)(i % 251);
+    size_t flen = fxs_encrypt(FOXTROT_CHACHA20_POLY1305, FXS_AAD, 4, pt, n, cs, file);
+    /* Exactly two segments: each cs + TAG_LEN, plus the header. No empty trailer. */
+    check(flen == FOXTROT_FXS1_HEADER_LEN + 2 * (cs + FOXTROT_TAG_SIZE),
+          "16. FXS1 exact multiple: no extra empty trailing segment");
+    size_t ol = fxs_decrypt(FOXTROT_CHACHA20_POLY1305, FXS_AAD, 4, file, flen, out);
+    check(ol == n && memcmp(out, pt, n) == 0, "16. FXS1 exact multiple round-trip");
+    free(pt);
+    free(file);
+    free(out);
+}
+
+/* 17. update()-chunking independence: any update step size yields identical bytes. */
+static void test_fxs1_update_independence(void) {
+    size_t cs = FOXTROT_FXS1_CHUNK_SIZE;
+    size_t n = 3 * cs + 123;
+    uint8_t *pt = malloc(n);
+    size_t cap = FOXTROT_FXS1_HEADER_LEN + n + 4 * FOXTROT_TAG_SIZE;
+    uint8_t *ref = malloc(cap);
+    uint8_t *file = malloc(cap);
+    for (size_t i = 0; i < n; i++) pt[i] = (uint8_t)(i % 251);
+    size_t reflen = fxs_encrypt(FOXTROT_CHACHA20_POLY1305, FXS_AAD, 4, pt, n, n, ref);
+    size_t steps[7] = {1, 7, 1000, cs - 1, cs, cs + 1, 100000};
+    int ok = 1;
+    for (int s = 0; s < 7; s++) {
+        size_t flen = fxs_encrypt(FOXTROT_CHACHA20_POLY1305, FXS_AAD, 4, pt, n, steps[s], file);
+        if (flen != reflen || memcmp(file, ref, flen) != 0) ok = 0;
+    }
+    check(ok, "17. FXS1 update() chunking independence");
+    free(pt);
+    free(ref);
+    free(file);
+}
+
+/* 18. Truncation and tamper are detected. */
+static void test_fxs1_truncation_tamper(void) {
+    size_t cs = FOXTROT_FXS1_CHUNK_SIZE;
+    size_t n = 2 * cs + 7;
+    uint8_t *pt = malloc(n);
+    size_t cap = FOXTROT_FXS1_HEADER_LEN + n + 3 * FOXTROT_TAG_SIZE;
+    uint8_t *file = malloc(cap);
+    uint8_t *out = malloc(n);
+    for (size_t i = 0; i < n; i++) pt[i] = (uint8_t)(i % 251);
+    size_t flen = fxs_encrypt(FOXTROT_CHACHA20_POLY1305, FXS_AAD, 4, pt, n, cs, file);
+
+    /* Drop the final (partial) segment: the now-final full segment has lastFlag=0,
+     * so its tag fails. */
+    size_t two_segs = FOXTROT_FXS1_HEADER_LEN + 2 * (cs + FOXTROT_TAG_SIZE);
+    check(fxs_decrypt(FOXTROT_CHACHA20_POLY1305, FXS_AAD, 4, file, two_segs, out) == (size_t)-1,
+          "18. FXS1 truncation (dropped last segment) detected");
+    /* Chop one byte off the end: malformed/auth failure. */
+    check(fxs_decrypt(FOXTROT_CHACHA20_POLY1305, FXS_AAD, 4, file, flen - 1, out) == (size_t)-1,
+          "18. FXS1 chopped tail detected");
+
+    /* Tamper: flip a ciphertext byte in segment 0. */
+    file[FOXTROT_FXS1_HEADER_LEN + 5] ^= 0x01;
+    check(fxs_decrypt(FOXTROT_CHACHA20_POLY1305, FXS_AAD, 4, file, flen, out) == (size_t)-1,
+          "18. FXS1 tampered ciphertext detected");
+    file[FOXTROT_FXS1_HEADER_LEN + 5] ^= 0x01; /* restore */
+
+    /* Tamper: flip the header variant byte -> segment 0 AAD changes. */
+    file[4] ^= 0x01;
+    check(fxs_decrypt(FOXTROT_CHACHA20_POLY1305, FXS_AAD, 4, file, flen, out) == (size_t)-1,
+          "18. FXS1 tampered header detected");
+    file[4] ^= 0x01;
+
+    /* Wrong user AAD fails. */
+    uint8_t other[4] = {0xff, 0xff, 0xff, 0xff};
+    check(fxs_decrypt(FOXTROT_CHACHA20_POLY1305, other, 4, file, flen, out) == (size_t)-1,
+          "18. FXS1 wrong AAD detected");
+
+    free(pt);
+    free(file);
+    free(out);
+}
+
+/* 19. Header decode/validation and variant-mismatch rejection. */
+static void test_fxs1_header(void) {
+    foxtrot_fxs1_header h;
+    int ok = 1;
+    if (foxtrot_fxs1_decode_header((const uint8_t *)"XXXX\x02\x00\x01\x00\x00", 9, &h) != FOXTROT_ERR_MALFORMED) ok = 0;
+    if (foxtrot_fxs1_decode_header((const uint8_t *)"FXS1\xff\x00\x01\x00\x00", 9, &h) != FOXTROT_ERR_MALFORMED) ok = 0;
+    if (foxtrot_fxs1_decode_header((const uint8_t *)"FXS1\x02", 5, &h) != FOXTROT_ERR_MALFORMED) ok = 0;
+    if (foxtrot_fxs1_decode_header((const uint8_t *)"FXS1\x02\x00\x00\x00\x00", 9, &h) != FOXTROT_ERR_MALFORMED) ok = 0; /* zero chunk */
+    uint8_t hdr[9];
+    foxtrot_fxs1_encode_header(FOXTROT_XCHACHA20_POLY1305, hdr);
+    if (foxtrot_fxs1_decode_header(hdr, 9, &h) != FOXTROT_OK || h.variant != FOXTROT_XCHACHA20_POLY1305 ||
+        h.chunk_size != FOXTROT_FXS1_CHUNK_SIZE)
+        ok = 0;
+    check(ok, "19. FXS1 header encode/decode + validation");
+
+    /* A --variant override that disagrees with the header is rejected. */
+    uint8_t file[64];
+    size_t flen = fxs_encrypt(FOXTROT_CHACHA20_POLY1305, FXS_AAD, 4, (const uint8_t *)"x", 1, 1, file);
+    (void)flen;
+    foxtrot_fxs1_decryptor dec;
+    uint8_t nonce[12] = {0};
+    foxtrot_result r = foxtrot_fxs1_decryptor_init(&dec, (int)FOXTROT_CHACHA8_POLY1305, FXS_KEY,
+                                                   nonce, 12, file, 9, FXS_AAD, 4);
+    check(r == FOXTROT_ERR_MALFORMED, "19. FXS1 variant mismatch rejected");
+
+    /* A segment too short to hold a tag is malformed. */
+    foxtrot_fxs1_decryptor d2;
+    uint8_t hdr2[9];
+    foxtrot_fxs1_encode_header(FOXTROT_CHACHA20_POLY1305, hdr2);
+    foxtrot_fxs1_decryptor_init(&d2, -1, FXS_KEY, nonce, 12, hdr2, 9, FXS_AAD, 4);
+    uint8_t tiny[4] = {0}, dout[1];
+    size_t dol = 0;
+    check(foxtrot_fxs1_decrypt_chunk(&d2, tiny, 4, 1, dout, &dol) == FOXTROT_ERR_MALFORMED,
+          "19. FXS1 short segment malformed");
+    foxtrot_fxs1_decryptor_wipe(&d2);
+
+    /* Wrong nonce length is a typed error, not a crash. */
+    foxtrot_fxs1_encryptor enc;
+    uint8_t n24[24] = {0}, header24[9];
+    check(foxtrot_fxs1_encryptor_init(&enc, FOXTROT_CHACHA20_POLY1305, FXS_KEY, n24, 24, FXS_AAD, 4,
+                                      header24) == FOXTROT_ERR_NONCE_SIZE,
+          "19. FXS1 wrong nonce length rejected");
+}
+
 int main(void) {
     test_chacha20_block();
     test_chacha20_encrypt();
@@ -423,6 +697,12 @@ int main(void) {
     test_empty();
     test_inplace_vs_alloc();
     test_cross_port_fixtures();
+    test_fxs1_fixtures();
+    test_fxs1_round_trips();
+    test_fxs1_exact_multiple();
+    test_fxs1_update_independence();
+    test_fxs1_truncation_tamper();
+    test_fxs1_header();
 
     printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

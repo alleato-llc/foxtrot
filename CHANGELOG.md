@@ -19,6 +19,19 @@ and in every port's changelog. Add the bullet under Added / Changed / Fixed / Re
 
 ### Changed
 
+- **CLI file format is now `FXS1`, a chunked streaming AEAD** (a coordinated cross-port
+  change to the wire format; see each port's changelog). The `foxtrot` CLI no longer
+  writes the bare single-message `ciphertext || tag` layout; it writes a 9-byte header
+  (`"FXS1"`, variant, 64 KiB chunk size) then 64 KiB segments, each its own
+  ChaCha-Poly1305 message under a per-file subkey (`HChaCha20(key, nonce)`) with a
+  counter + last-segment-flag nonce. `encrypt` and `decrypt` both stream in constant
+  memory, so arbitrarily large files work on pipes, and each chunk is verified before
+  its plaintext is released (truncation, reordering, and tampering are caught
+  mid-stream). The reference is `rust/src/stream.rs`, mirrored in all nine ports and
+  the browser demo (via WASM `fxs1_seal`/`fxs1_open`); cross-port byte-identical FXS1
+  output is verified by `scripts/crosstest.sh`. The one-shot `seal`/`open` AEAD
+  primitive is unchanged and still pinned to the RFC vectors (it is the per-chunk
+  primitive). `signet` (the one-shot Poly1305 MAC) is unchanged.
 - **Secret-memory hygiene across all ports** (a coordinated cross-port hardening; see
   each port's changelog). The CLIs and the AEAD now zero key material after use
   (the decoded CLI key, and the transient derived one-time Poly1305 key and XChaCha20

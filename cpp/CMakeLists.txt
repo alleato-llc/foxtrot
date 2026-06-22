@@ -17,6 +17,7 @@ add_library(foxtrot STATIC
   src/chacha.cpp
   src/poly1305.cpp
   src/chacha20poly1305.cpp
+  src/stream.cpp
   src/secure_wipe.cpp
 )
 target_include_directories(foxtrot PUBLIC include)

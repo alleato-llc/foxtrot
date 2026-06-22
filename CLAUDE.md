@@ -129,10 +129,17 @@ foxtrot <encrypt|decrypt> --key <hex> --nonce <hex> [--variant <name>] [--aad <h
 nonce is 12 bytes, or 24 for `xchacha20`.
 
 `--key` is 32 bytes (64 hex chars), `--nonce` is 12 bytes (24 hex chars), `--aad` is
-optional, and `--in`/`--out` default to stdin/stdout. The **output framing is a
-cross-port contract**: `encrypt` writes the ciphertext followed by the 16-byte tag,
-and `decrypt` expects the same, so any port's output decrypts with any other port's
-CLI. Do not change the framing in one port without changing all nine.
+optional, and `--in`/`--out` default to stdin/stdout. The **CLI file format is
+`FXS1`, a chunked streaming AEAD, and a cross-port contract**: a 9-byte header
+(`"FXS1"`, variant byte, 64 KiB chunk size) then 64 KiB segments, each its own
+ChaCha-Poly1305 message under a per-file subkey (`HChaCha20(key, nonce)`) with a
+counter+last-flag nonce. encrypt and decrypt both stream in constant memory (large
+files work, on pipes), and each chunk is verified before its plaintext is released,
+so truncation/tamper is caught mid-stream. The format is implemented in
+`rust/src/stream.rs` (the reference) and mirrored in every port; the one-shot
+`seal`/`open` are the per-chunk primitive and stay pinned to the RFC vectors. Do not
+change the FXS1 format in one port without changing all nine (verified by
+`scripts/crosstest.sh`).
 
 `signet` is the Poly1305 one-time MAC tool:
 

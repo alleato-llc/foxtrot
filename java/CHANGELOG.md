@@ -7,7 +7,31 @@ the Java-specific details. Format: [Keep a Changelog](https://keepachangelog.com
 
 ## [Unreleased]
 
+### Added
+
+- The `Stream` class: the FXS1 chunked streaming format (the STREAM construction over
+  the existing one-shot AEAD). A 9-byte header (`"FXS1" || variant || chunkSize u32
+  BE`, chunkSize 65536) then authenticated chunks; a per-file subkey via HChaCha20 so
+  per-chunk nonces are a pure 11-byte counter plus a last-segment flag, and XChaCha20
+  maps to 20-round ChaCha20 per chunk. `StreamEncryptor` (`header()`, `update`,
+  `finalizeStream`) and `StreamDecryptor` (`decryptChunk(segment, isLast)`), plus
+  `encodeHeader`/`decodeHeader`. Reuses `seal`/`open` as the per-chunk primitive.
+- `MalformedStreamException` for a bad FXS1 header, a header-vs-`--variant` mismatch,
+  or a segment too short to hold its tag (distinct from `AuthenticationException`).
+- Streaming tests: the FXS1 single-chunk known-answer fixtures (all four variants),
+  round-trips at sizes around the chunk boundary and at multiples, empty plaintext,
+  the exact-multiple no-extra-segment rule, truncation and tamper detection, and
+  update()-chunking independence.
+
 ### Changed
+
+- The `foxtrot` CLI now reads and writes the FXS1 chunked streaming format instead of
+  the bare `ciphertext || tag` layout. Both directions stream in constant memory over
+  buffered streams (64 KiB blocks) and work on pipes; `decrypt` uses one-segment
+  look-ahead to mark the last chunk, verifies before writing each chunk, and on an
+  auth failure deletes any `--out` file and exits 1 with `foxtrot: authentication
+  failed`. The library `seal`/`open` (the RFC-vector-pinned primitive) and `signet`
+  are unchanged.
 
 - Best-effort secret-memory hygiene: the AEAD zeroes its transient derived key
   material (one-time Poly1305 key, XChaCha20 subkey/inner key) with `Arrays.fill`

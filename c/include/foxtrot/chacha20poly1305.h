@@ -31,8 +31,9 @@ typedef enum {
 /* Result codes. */
 typedef enum {
     FOXTROT_OK = 0,
-    FOXTROT_ERR_NONCE_SIZE = -1, /* nonce length does not match the variant */
-    FOXTROT_ERR_AUTH = -2        /* authentication failed (wrong key, AAD, or tampering) */
+    FOXTROT_ERR_NONCE_SIZE = -1,   /* nonce length does not match the variant */
+    FOXTROT_ERR_AUTH = -2,         /* authentication failed (wrong key, AAD, or tampering) */
+    FOXTROT_ERR_MALFORMED = -3     /* malformed FXS1 stream (bad header, variant, or segment) */
 } foxtrot_result;
 
 /* The nonce length the variant expects: 12, or 24 for XChaCha20. */

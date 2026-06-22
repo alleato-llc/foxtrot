@@ -1,38 +1,42 @@
 -- | The foxtrot CLI: ChaCha-Poly1305 authenticated encryption over files or
--- stdio. It supports the ChaCha8/12/20-Poly1305 and XChaCha20-Poly1305 variants
--- via --variant, using only base + bytestring plus the foxtrot library.
+-- stdio, in the FXS1 chunked streaming format. It supports the
+-- ChaCha8/12/20-Poly1305 and XChaCha20-Poly1305 variants via --variant, using
+-- only base + bytestring plus the foxtrot library.
 --
--- The on-disk layout is the standard combined-AEAD framing: encrypt writes the
--- ciphertext followed by the 16-byte tag, and decrypt expects the same. The
--- other foxtrot CLIs use the identical layout, so their outputs decrypt across
--- all ports.
+-- The on-disk layout is FXS1 (see "Foxtrot.Stream"): a 9-byte header followed by
+-- one or more authenticated segments. encrypt and decrypt both stream in
+-- constant memory and work on pipes. The other foxtrot ports use the identical
+-- format, so their outputs decrypt across all ports.
 module Main (main) where
 
+import           Control.Exception    (SomeException, try)
 import           Control.Monad        (when)
 import           Data.Bits            (shiftL, (.|.))
 import qualified Data.ByteString      as B
 import           Data.Char            (toLower)
 import           Data.Word            (Word8)
+import           System.Directory     (removeFile)
 import           System.Environment   (getArgs)
 import           System.Exit          (exitFailure)
-import           System.IO            (hPutStrLn, stderr, stdin, stdout)
+import           System.IO            (Handle, hPutStrLn, stderr, stdin, stdout)
 import qualified System.IO            as IO
 
 import qualified Foxtrot.ChaChaPoly1305 as A
+import qualified Foxtrot.Stream         as S
 
 version :: String
 version = "0.1.0"
 
 usage :: String
 usage = unlines
-  [ "foxtrot - ChaCha-Poly1305 authenticated encryption (RFC 8439 + variants)"
+  [ "foxtrot - ChaCha-Poly1305 authenticated encryption (FXS1 streaming format)"
   , ""
   , "USAGE:"
   , "    foxtrot <encrypt|decrypt> --key <hex> --nonce <hex> [--variant <name>] [--aad <hex>] [--in <path>] [--out <path>]"
   , ""
   , "ARGS:"
-  , "    encrypt    input is plaintext; output is ciphertext followed by the 16-byte tag"
-  , "    decrypt    input is ciphertext followed by the 16-byte tag; output is plaintext"
+  , "    encrypt    input is plaintext; output is an FXS1 stream (header + authenticated chunks)"
+  , "    decrypt    input is an FXS1 stream; output is the verified plaintext"
   , ""
   , "OPTIONS:"
   , "    --key <hex>       32-byte key, hex-encoded (64 hex chars)         [required]"
@@ -51,7 +55,9 @@ usage = unlines
   , "    chacha12    reduced-round speed variant; nonstandard, no official vectors"
   , "    chacha8     reduced-round speed variant; nonstandard, no official vectors"
   , ""
-  , "A key and nonce must never be reused together for two different messages."
+  , "FXS1 streams large files in constant memory; each chunk is authenticated"
+  , "before its plaintext is released. A key and nonce must never be reused"
+  , "together for two different messages."
   ]
 
 main :: IO ()
@@ -76,7 +82,7 @@ run args
 dispatch :: Bool -> [String] -> IO (Either String ())
 dispatch encrypting rest =
   case parseOpts rest of
-    Left err -> pure (Left err)
+    Left err   -> pure (Left err)
     Right opts -> runOpts encrypting opts
 
 data Opts = Opts
@@ -114,35 +120,54 @@ runOpts :: Bool -> Opts -> IO (Either String ())
 runOpts encrypting opts =
   case prepare of
     Left err -> pure (Left err)
-    Right (variant, key, nonce, aad) -> do
-      input <- readInput (oIn opts)
-      case process variant key nonce aad input of
-        Left err  -> pure (Left err)
-        Right out -> writeOutput (oOut opts) out >> pure (Right ())
+    Right (variant, hadVariant, key, nonce, aad) ->
+      if encrypting
+        then withIO $ \inH outH ->
+               mapAead variant <$> S.streamEncrypt variant key nonce aad inH outH
+        else withIO $ \inH outH -> do
+               -- Only enforce a variant override on decrypt if --variant was
+               -- explicitly given; otherwise read it from the header.
+               let mv = if hadVariant then Just variant else Nothing
+               r <- S.streamDecrypt mv key nonce aad inH outH
+               pure (mapAead variant r)
   where
     prepare = do
       variant <- parseVariant (oVariant opts)
+      let hadVariant = not (null (oVariant opts))
       when (null (oKey opts)) (Left "--key is required")
       when (null (oNonce opts)) (Left "--nonce is required")
       key <- mapErr "key" (unhex (oKey opts))
       when (B.length key /= 32) (Left ("key must be 32 bytes, got " ++ show (B.length key)))
       nonce <- mapErr "nonce" (unhex (oNonce opts))
       aad <- if null (oAad opts) then Right B.empty else mapErr "aad" (unhex (oAad opts))
-      Right (variant, key, nonce, aad)
+      Right (variant, hadVariant, key, nonce, aad)
 
-    process variant key nonce aad input
-      | encrypting =
-          case A.seal variant key nonce aad input of
-            Left err -> Left (aeadErr variant err)
-            Right (ct, tag) -> Right (ct `B.append` tag)
-      | otherwise =
-          if B.length input < A.tagSize
-            then Left "input is too short to contain a tag"
-            else
-              let (ct, tag) = B.splitAt (B.length input - A.tagSize) input
-              in case A.open variant key nonce aad ct tag of
-                   Left err -> Left (aeadErr variant err)
-                   Right pt -> Right pt
+    -- Open the input/output handles (file or stdio, binary mode), run the
+    -- streaming action, and on failure clean up an --out file so a partial,
+    -- unverified output is never left behind.
+    withIO act = do
+      inH <- openInput (oIn opts)
+      outH <- openOutput (oOut opts)
+      result <- act inH outH
+      closeInput (oIn opts) inH
+      closeOutput (oOut opts) outH
+      case result of
+        Left err -> do
+          cleanupOut (oOut opts)
+          pure (Left err)
+        Right () -> pure (Right ())
+
+-- Map the AEAD / stream error strings to the CLI's user-facing messages.
+mapAead :: A.Variant -> Either String () -> Either String ()
+mapAead variant = either (Left . tr) Right
+  where
+    tr err
+      | err == "incorrect nonce length for variant" =
+          let n = A.nonceSize variant
+          in "--nonce must be " ++ show n ++ " bytes (" ++ show (n * 2)
+               ++ " hex chars) for this variant"
+      | err == "message authentication failed" = "authentication failed"
+      | otherwise = err
 
 parseVariant :: String -> Either String A.Variant
 parseVariant name =
@@ -154,24 +179,34 @@ parseVariant name =
     "xchacha20" -> Right A.XChaCha20Poly1305
     _           -> Left ("unknown variant " ++ show name ++ " (chacha8|chacha12|chacha20|xchacha20)")
 
-aeadErr :: A.Variant -> String -> String
-aeadErr variant err
-  | err == "incorrect nonce length for variant" =
-      let n = A.nonceSize variant
-      in "--nonce must be " ++ show n ++ " bytes (" ++ show (n * 2) ++ " hex chars) for this variant"
-  | err == "message authentication failed" = "authentication failed"
-  | otherwise = err
-
 mapErr :: String -> Either String a -> Either String a
 mapErr prefix = either (\e -> Left (prefix ++ ": " ++ e)) Right
 
-readInput :: Maybe FilePath -> IO B.ByteString
-readInput Nothing     = IO.hSetBinaryMode stdin True >> B.hGetContents stdin
-readInput (Just path) = B.readFile path
+openInput :: Maybe FilePath -> IO Handle
+openInput Nothing     = IO.hSetBinaryMode stdin True >> pure stdin
+openInput (Just path) = do
+  h <- IO.openBinaryFile path IO.ReadMode
+  pure h
 
-writeOutput :: Maybe FilePath -> B.ByteString -> IO ()
-writeOutput Nothing out     = IO.hSetBinaryMode stdout True >> B.hPut stdout out
-writeOutput (Just path) out = B.writeFile path out
+closeInput :: Maybe FilePath -> Handle -> IO ()
+closeInput Nothing  _ = pure ()
+closeInput (Just _) h = IO.hClose h
+
+openOutput :: Maybe FilePath -> IO Handle
+openOutput Nothing     = IO.hSetBinaryMode stdout True >> pure stdout
+openOutput (Just path) = IO.openBinaryFile path IO.WriteMode
+
+closeOutput :: Maybe FilePath -> Handle -> IO ()
+closeOutput Nothing  h = IO.hFlush h
+closeOutput (Just _) h = IO.hClose h
+
+-- Delete the --out file after an auth/stream failure so no partial, unverified
+-- plaintext (or ciphertext) is left on disk. stdout cannot be unwound.
+cleanupOut :: Maybe FilePath -> IO ()
+cleanupOut Nothing     = pure ()
+cleanupOut (Just path) = do
+  _ <- try (removeFile path) :: IO (Either SomeException ())
+  pure ()
 
 -- Hex decoding: tolerant of internal whitespace, like the other CLIs' unhex.
 unhex :: String -> Either String B.ByteString

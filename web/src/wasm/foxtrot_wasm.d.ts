@@ -2,6 +2,19 @@
 /* eslint-disable */
 
 /**
+ * FXS1 open: input is a complete FXS1 file. Returns the plaintext, or an error if
+ * any chunk fails authentication or the stream is malformed/truncated.
+ */
+export function fxs1_open(variant: number, key: Uint8Array, nonce: Uint8Array, aad: Uint8Array, file: Uint8Array): Uint8Array;
+
+/**
+ * FXS1 seal: returns a complete FXS1 file (header + chunked segments), exactly what
+ * `foxtrot encrypt` writes, so this output decrypts with `foxtrot decrypt` in any
+ * port. This is the format the CLIs use.
+ */
+export function fxs1_seal(variant: number, key: Uint8Array, nonce: Uint8Array, aad: Uint8Array, plaintext: Uint8Array): Uint8Array;
+
+/**
  * Open: input is ciphertext followed by the 16-byte tag. Returns the plaintext,
  * or an error if authentication fails.
  */
@@ -23,6 +36,8 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
+    readonly fxs1_open: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
+    readonly fxs1_seal: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
     readonly open: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
     readonly poly1305_mac: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly seal: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];

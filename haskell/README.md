@@ -2,7 +2,7 @@
 
 A Haskell port of foxtrot, matching the Rust reference (`../rust`) and the other
 ports (Go, TypeScript, C, Python, Zig). Same from-scratch primitives against the
-same published vectors, the same AEAD output framing (byte-for-byte
+same published vectors, the same FXS1 streaming file format (byte-for-byte
 cross-compatible), and the same two CLIs.
 
 It is built from `base` and `bytestring` only: no third-party crypto. foxtrot has
@@ -24,6 +24,10 @@ vectors is the point, not speed.
 - `src/Foxtrot/ChaChaPoly1305.hs` — the AEAD family in four variants. `seal`
   returns `(ciphertext, tag)`; `open` verifies in constant time and returns
   `Either String ByteString` rather than throwing.
+- `src/Foxtrot/Stream.hs` — the FXS1 chunked streaming layer over `seal`/`open`:
+  pure chunk helpers (`encodeHeader`, `decodeHeader`, `sealChunk`, `openChunk`)
+  and an IO driver (`streamEncrypt`, `streamDecrypt`) that streams `Handle` to
+  `Handle` in constant memory.
 - `app/foxtrot/Main.hs`, `app/signet/Main.hs` — the two CLIs.
 
 ## Variants
@@ -71,10 +75,16 @@ cabal run -v0 foxtrot -- decrypt --key <hex> --nonce <hex> [--variant <name>] [-
 cabal run -v0 signet  -- --key <hex> [--in <path>] [--verify <hex>]
 ```
 
-`encrypt` writes the ciphertext followed by the 16-byte tag; `decrypt` expects the
-same. That framing is a cross-port contract, so any port's output decrypts with any
-other port's CLI. `signet` prints the 16-byte Poly1305 tag as lowercase hex, or with
-`--verify <hex>` compares in constant time (exit 0 on match, 1 on mismatch).
+`encrypt` writes an FXS1 stream: a 9-byte header (`"FXS1" || variant || chunkSize`)
+followed by authenticated chunks, so arbitrarily large files encrypt AND decrypt in
+constant memory, on pipes, with each chunk verified before its plaintext is released.
+`decrypt` reads the same and, on an authentication or malformed-stream failure,
+deletes the `--out` file (if any) and exits 1 with `foxtrot: authentication failed`.
+FXS1 is a cross-port contract, so any port's output decrypts with any other port's
+CLI. The library's one-shot `seal`/`open` are unchanged (still pinned to the RFC
+vectors) and are the per-chunk primitive. `signet` prints the 16-byte Poly1305 tag as
+lowercase hex, or with `--verify <hex>` compares in constant time (exit 0 on match,
+1 on mismatch); it is a one-shot MAC and is not affected by FXS1.
 
 ## Testing
 
@@ -87,8 +97,11 @@ the RFC 8439 ChaCha20 block, encryption, Poly1305 tag, and AEAD vectors; the
 XChaCha20/HChaCha20 draft vectors; the ChaCha8/12 and ChaCha8/12-Poly1305
 known-answer bytes pinned to the Rust reference; incremental-vs-one-shot Poly1305;
 per-variant round-trips with tamper and wrong-AAD rejection; wrong-nonce-length
-rejection; and the empty-message edge case. It also reproduces the four cross-port
-CLI encrypt fixtures and the signet tag fixture.
+rejection; and the empty-message edge case. It also covers the FXS1 streaming layer
+(header encode/decode and validation; round-trips at sizes around the chunk boundary
+for every variant; empty and exact-multiple framing; truncation and tamper
+detection) and reproduces the four cross-port FXS1 fixtures, the four AEAD encrypt
+fixtures, and the signet tag fixture.
 
 ## Poly1305 is a one-time MAC
 

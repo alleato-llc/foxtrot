@@ -1,15 +1,18 @@
 // Command foxtrot is a ChaCha-Poly1305 authenticated-encryption CLI over files or
-// stdio. It supports the ChaCha8/12/20-Poly1305 and XChaCha20-Poly1305 variants
-// via --variant, using only the standard library plus the foxtrot
-// chacha20poly1305 package.
+// stdio, using the FXS1 chunked streaming format. It supports the
+// ChaCha8/12/20-Poly1305 and XChaCha20-Poly1305 variants via --variant, using only
+// the standard library plus the foxtrot chacha20poly1305 package.
 //
-// The on-disk layout is the standard combined-AEAD framing: encrypt writes the
-// ciphertext followed by the 16-byte tag, and decrypt expects the same. The Rust
-// and TypeScript foxtrot CLIs use the identical layout and variants, so their
-// outputs decrypt across all three.
+// The on-disk layout is FXS1 (a 9-byte header then authenticated chunks); see the
+// chacha20poly1305 stream API. Both directions run in constant memory and work on
+// pipes: encrypt writes the header then each chunk's ct || tag as it is sealed, and
+// decrypt verifies each chunk before releasing its plaintext. The Rust and
+// TypeScript foxtrot CLIs use the identical format and variants, so their outputs
+// decrypt across all three.
 package main
 
 import (
+	"bufio"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -23,14 +26,14 @@ import (
 
 const version = "0.1.0"
 
-const usage = `foxtrot - ChaCha-Poly1305 authenticated encryption (RFC 8439 + variants)
+const usage = `foxtrot - ChaCha-Poly1305 authenticated encryption (FXS1 streaming format)
 
 USAGE:
     foxtrot <encrypt|decrypt> --key <hex> --nonce <hex> [--variant <name>] [--aad <hex>] [--in <path>] [--out <path>]
 
 ARGS:
-    encrypt    input is plaintext; output is ciphertext followed by the 16-byte tag
-    decrypt    input is ciphertext followed by the 16-byte tag; output is plaintext
+    encrypt    input is plaintext; output is an FXS1 stream (header + authenticated chunks)
+    decrypt    input is an FXS1 stream; output is the recovered plaintext
 
 OPTIONS:
     --key <hex>       32-byte key, hex-encoded (64 hex chars)         [required]
@@ -49,7 +52,10 @@ VARIANTS:
     chacha12    reduced-round speed variant; nonstandard, no official vectors
     chacha8     reduced-round speed variant; nonstandard, no official vectors
 
-A key and nonce must never be reused together for two different messages.`
+The output is the FXS1 chunked streaming format: a 9-byte header followed by
+64 KiB plaintext chunks, each authenticated. Large files encrypt and decrypt in
+constant memory, on pipes, with each chunk verified before its plaintext is
+released. A key and nonce must never be reused together for two different messages.`
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -154,32 +160,186 @@ func run(args []string) error {
 	copy(key[:], keyB)
 	defer wipe.Bytes(key[:])
 
-	input, err := readInput(inPath)
+	if encrypting {
+		return doEncrypt(variant, &key, nonce, aad, inPath, outPath)
+	}
+	return doDecrypt(variant, &key, nonce, aad, inPath, outPath)
+}
+
+// openReader returns a buffered reader over a file or stdin, plus a closer.
+func openReader(path string) (io.Reader, func(), error) {
+	if path == "" {
+		return bufio.NewReader(os.Stdin), func() {}, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, fmt.Errorf("reading %s: %w", path, err)
+	}
+	return bufio.NewReader(f), func() { f.Close() }, nil
+}
+
+// openWriter returns a buffered writer over a file or stdout, a flush+close, and
+// the underlying file (nil for stdout) so a partial output can be removed.
+func openWriter(path string) (*bufio.Writer, *os.File, error) {
+	if path == "" {
+		return bufio.NewWriter(os.Stdout), nil, nil
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		return nil, nil, fmt.Errorf("writing %s: %w", path, err)
+	}
+	return bufio.NewWriter(f), f, nil
+}
+
+// readFill reads exactly len(buf) bytes, or fewer at EOF. It returns the count.
+func readFill(r io.Reader, buf []byte) (int, error) {
+	n, err := io.ReadFull(r, buf)
+	if err == io.EOF || err == io.ErrUnexpectedEOF {
+		return n, nil
+	}
+	return n, err
+}
+
+// doEncrypt writes the header, reads ChunkSize plaintext at a time, seals each
+// chunk, and writes ct || tag as it comes. Constant memory.
+func doEncrypt(variant chacha20poly1305.Variant, key *[32]byte, nonce, aad []byte, inPath, outPath string) error {
+	enc, header, err := chacha20poly1305.NewStreamEncryptor(variant, key, nonce, aad)
+	if err != nil {
+		return aeadErr(err, variant)
+	}
+	defer enc.Wipe()
+
+	reader, closeR, err := openReader(inPath)
+	if err != nil {
+		return err
+	}
+	defer closeR()
+
+	writer, _, err := openWriter(outPath)
 	if err != nil {
 		return err
 	}
 
-	var output []byte
-	if encrypting {
-		ct, tag, err := chacha20poly1305.Seal(variant, &key, nonce, aad, input)
-		if err != nil {
-			return aeadErr(err, variant)
-		}
-		output = append(ct, tag[:]...)
-	} else {
-		if len(input) < chacha20poly1305.TagSize {
-			return fmt.Errorf("input is too short to contain a tag")
-		}
-		ct := input[:len(input)-chacha20poly1305.TagSize]
-		tag := input[len(input)-chacha20poly1305.TagSize:]
-		pt, err := chacha20poly1305.Open(variant, &key, nonce, aad, ct, tag)
-		if err != nil {
-			return aeadErr(err, variant)
-		}
-		output = pt
+	if _, err := writer.Write(header[:]); err != nil {
+		return fmt.Errorf("writing output: %w", err)
 	}
 
-	return writeOutput(outPath, output)
+	buf := make([]byte, int(chacha20poly1305.ChunkSize))
+	for {
+		n, err := readFill(reader, buf)
+		if err != nil {
+			return fmt.Errorf("reading input: %w", err)
+		}
+		if n == 0 {
+			break
+		}
+		out := enc.Update(buf[:n])
+		if len(out) > 0 {
+			if _, err := writer.Write(out); err != nil {
+				return fmt.Errorf("writing output: %w", err)
+			}
+		}
+		if n < len(buf) {
+			break
+		}
+	}
+	if _, err := writer.Write(enc.Finalize()); err != nil {
+		return fmt.Errorf("writing output: %w", err)
+	}
+	if err := writer.Flush(); err != nil {
+		return fmt.Errorf("writing output: %w", err)
+	}
+	return nil
+}
+
+// doDecrypt reads the 9-byte header, builds the decryptor, then reads segments of
+// ChunkSize + TagSize bytes with one-segment look-ahead to mark the last. It
+// verifies each chunk before writing it. On auth failure it deletes any --out file
+// and fails. Constant memory.
+func doDecrypt(variant chacha20poly1305.Variant, key *[32]byte, nonce, aad []byte, inPath, outPath string) error {
+	reader, closeR, err := openReader(inPath)
+	if err != nil {
+		return err
+	}
+	defer closeR()
+
+	var header [chacha20poly1305.HeaderSize]byte
+	got, err := readFill(reader, header[:])
+	if err != nil {
+		return fmt.Errorf("reading input: %w", err)
+	}
+	if got < chacha20poly1305.HeaderSize {
+		return fmt.Errorf("input is too short to contain an FXS1 header")
+	}
+	if _, err := chacha20poly1305.DecodeHeader(header[:]); err != nil {
+		return aeadErr(err, variant)
+	}
+
+	dec, err := chacha20poly1305.NewStreamDecryptor(&variant, key, nonce, header[:], aad)
+	if err != nil {
+		return aeadErr(err, variant)
+	}
+	defer dec.Wipe()
+
+	writer, outFile, err := openWriter(outPath)
+	if err != nil {
+		return err
+	}
+
+	segLen := int(chacha20poly1305.ChunkSize) + chacha20poly1305.TagSize
+
+	// One-segment look-ahead: hold a segment until we know whether more bytes
+	// follow. A segment is the last iff the read after it yields nothing.
+	current := make([]byte, segLen)
+	curLen, err := readFill(reader, current)
+	if err != nil {
+		return fmt.Errorf("reading input: %w", err)
+	}
+
+	failAuth := func() error {
+		// Verify-before-emit failed: nothing further is written. Discard buffered
+		// output, close any file, and remove a partial --out file.
+		if outFile != nil {
+			outFile.Close()
+			if outPath != "" {
+				os.Remove(outPath)
+			}
+		}
+		return fmt.Errorf("authentication failed")
+	}
+
+	next := make([]byte, segLen)
+	for {
+		nextLen, err := readFill(reader, next)
+		if err != nil {
+			return fmt.Errorf("reading input: %w", err)
+		}
+		isLast := nextLen == 0
+
+		pt, derr := dec.DecryptChunk(current[:curLen], isLast)
+		if derr != nil {
+			return failAuth()
+		}
+		if _, werr := writer.Write(pt); werr != nil {
+			return fmt.Errorf("writing output: %w", werr)
+		}
+
+		if isLast {
+			break
+		}
+		current, next = next, current
+		curLen = nextLen
+	}
+
+	if err := writer.Flush(); err != nil {
+		return fmt.Errorf("writing output: %w", err)
+	}
+	if outFile != nil {
+		if err := outFile.Close(); err != nil {
+			return fmt.Errorf("writing output: %w", err)
+		}
+	}
+	return nil
 }
 
 func parseVariant(name string) (chacha20poly1305.Variant, error) {
@@ -205,37 +365,12 @@ func aeadErr(err error, variant chacha20poly1305.Variant) error {
 	if err == chacha20poly1305.ErrOpen {
 		return fmt.Errorf("authentication failed")
 	}
+	if err == chacha20poly1305.ErrMalformedStream {
+		return fmt.Errorf("input is not a valid FXS1 stream")
+	}
 	return err
 }
 
 func unhex(s string) ([]byte, error) {
 	return hex.DecodeString(strings.Join(strings.Fields(s), ""))
-}
-
-func readInput(path string) ([]byte, error) {
-	if path == "" {
-		b, err := io.ReadAll(os.Stdin)
-		if err != nil {
-			return nil, fmt.Errorf("reading stdin: %w", err)
-		}
-		return b, nil
-	}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("reading %s: %w", path, err)
-	}
-	return b, nil
-}
-
-func writeOutput(path string, data []byte) error {
-	if path == "" {
-		if _, err := os.Stdout.Write(data); err != nil {
-			return fmt.Errorf("writing stdout: %w", err)
-		}
-		return nil
-	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		return fmt.Errorf("writing %s: %w", path, err)
-	}
-	return nil
 }

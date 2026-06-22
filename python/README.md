@@ -22,6 +22,7 @@ The from-scratch primitives:
 - `foxtrot.chacha` — ChaCha block / apply (8, 12, 20 rounds) and HChaCha20.
 - `foxtrot.poly1305` — Poly1305 one-time MAC (five 26-bit limbs).
 - `foxtrot.chacha20poly1305` — the AEAD over four variants.
+- `foxtrot.stream` — the FXS1 chunked streaming format layered on the AEAD.
 
 ## Variants
 
@@ -64,6 +65,29 @@ Poly1305 is a ONE-TIME MAC: each key authenticates exactly one message, and reus
 a complete break. The AEAD handles this by deriving a fresh key per message; if you
 use `foxtrot.poly1305` directly, that invariant is yours to keep.
 
+## FXS1 streaming format
+
+`foxtrot.stream` implements FXS1, the chunked streaming AEAD the CLI uses on disk. It
+is the STREAM construction (as in age and libsodium's secretstream) layered on the
+one-shot `seal`/`open` primitive, so arbitrarily large inputs encrypt and decrypt in
+constant memory, on pipes, with each chunk authenticated before its plaintext is
+released.
+
+A file is a 9-byte header (`"FXS1" || variant byte || chunkSize u32 BE`, chunk size
+65536) followed by authenticated segments. A per-file subkey is derived from the key
+and nonce with HChaCha20, so per-chunk nonces are a pure counter
+(`counter (11 bytes BE) || lastFlag`) with no reuse risk. Each segment is one ordinary
+ChaCha-Poly1305 message (XChaCha20 maps to ChaCha20 for the per-chunk round count,
+since its extended nonce is already spent on the subkey); segment 0 authenticates the
+header and the user's AAD. Truncation, reordering, and tampering all change a nonce or
+drop the last-segment flag, so they fail a tag.
+
+`StreamEncryptor(variant, key, nonce, aad)` exposes a `header` and an
+`update(data) -> bytes` / `finalize() -> bytes` pair; `StreamDecryptor(variant, key,
+nonce, header, aad)` exposes `decrypt_chunk(segment, is_last) -> bytes`, raising
+`AuthError` on a bad tag and `MalformedStreamError` on a bad header or short segment.
+The one-shot `seal`/`open` are unchanged and stay pinned to the RFC vectors.
+
 ## The CLIs
 
 `foxtrot` is the AEAD tool:
@@ -74,9 +98,12 @@ foxtrot <encrypt|decrypt> --key <hex> --nonce <hex> [--variant <name>] [--aad <h
 
 `--variant` is `chacha8|chacha12|chacha20|xchacha20` (default `chacha20`). `--key` is
 32 bytes (64 hex chars), `--nonce` is 12 bytes (24 hex chars), or 24 bytes for
-xchacha20. `encrypt` writes the ciphertext followed by the 16-byte tag, and `decrypt`
-expects the same. This framing is a cross-port contract: any port's output decrypts
-with any other port's CLI.
+xchacha20. `encrypt` writes an FXS1 stream (the header followed by authenticated
+chunks) and `decrypt` reads one back, both in constant memory and on pipes. On a
+failed tag, `decrypt` writes nothing further, deletes any `--out` file, and exits 1
+with `foxtrot: authentication failed`. This FXS1 format is a cross-port contract: any
+port's output decrypts with any other port's CLI. (It replaces the earlier bare
+`ciphertext || tag` layout; the per-chunk crypto still matches the RFC vectors.)
 
 `signet` is the Poly1305 one-time MAC tool:
 

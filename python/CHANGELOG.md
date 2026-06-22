@@ -8,7 +8,36 @@ records the Python-specific details. Format:
 
 ## [Unreleased]
 
+### Added
+
+- `foxtrot.stream`: the FXS1 chunked streaming format (the STREAM construction over
+  the existing one-shot AEAD). It exports `encode_header`/`decode_header`,
+  `StreamEncryptor` (with a `header` property and `update`/`finalize`),
+  `StreamDecryptor` (with `decrypt_chunk(segment, is_last)`), `MalformedStreamError`,
+  and the `MAGIC`/`CHUNK_SIZE` (65536)/`HEADER_LEN` constants. A per-file subkey is
+  derived from the key and nonce with HChaCha20; per-chunk nonces are
+  `counter (11 bytes BE) || lastFlag`; segment 0 authenticates the header and the
+  user AAD; XChaCha20 maps to ChaCha20 for the per-chunk round count.
+- Streaming tests (`tests/test_stream.py`): header encode/decode, the FXS1
+  single-chunk known-answers, round-trips at sizes around the chunk boundary plus a
+  >1 MiB case, the empty and exact-multiple edge cases, truncation and tamper
+  detection, variant-mismatch and short-segment rejection, and update() chunking
+  independence.
+
 ### Changed
+
+- The `foxtrot` CLI now reads and writes the FXS1 chunked streaming format instead of
+  the bare `ciphertext || tag` layout. Both directions stream in constant memory and
+  work on pipes: `encrypt` writes the 9-byte header then each sealed chunk; `decrypt`
+  reads the header then `chunkSize + 16`-byte segments with one-segment look-ahead,
+  verifies each chunk before writing it, and on a failed tag deletes any `--out` file
+  and exits 1 with `foxtrot: authentication failed`. The one-shot `seal`/`open`
+  library API is unchanged and still pinned to the RFC vectors. `signet` is unchanged.
+  Flags, `--help`, and `--version` are unchanged. This is a coordinated cross-port
+  change to the CLI on-disk format (see the Core changelog).
+- Cross-port fixtures (`tests/test_crossport.py`): the CLI-output fixtures now assert
+  the FXS1 `foxtrot encrypt` bytes; the library `seal` fixtures (the RFC per-chunk
+  primitive) are retained.
 
 - Best-effort secret-memory hygiene: the `foxtrot` and `signet` CLIs now hold the
   decoded `--key` in a `bytearray` and overwrite it to zero after the operation, and

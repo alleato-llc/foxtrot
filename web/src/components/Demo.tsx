@@ -1,7 +1,7 @@
 // The in-browser AEAD demo: seal a message under a variant, key, nonce, and
 // optional associated data, then open it back, entirely client-side over the WASM
-// build of the reference Rust cipher. The sealed bytes are ciphertext followed by
-// the 16-byte tag, the exact framing the CLIs read, so this output decrypts with
+// build of the reference Rust cipher. The output is a complete FXS1 file (the
+// chunked streaming format the CLIs read), so this output decrypts with
 // `foxtrot decrypt` in any port and vice versa.
 
 import { useEffect, useState } from "preact/hooks";
@@ -67,9 +67,10 @@ export default function Demo() {
     setRecovered("");
     try {
       const data = sealed.slice();
-      if (tamper && data.length > 0) {
-        // Flip one byte of the ciphertext so the tag check rejects it.
-        data[0] ^= 0x01;
+      if (tamper && data.length > 9) {
+        // Flip one byte of the first chunk's ciphertext (past the 9-byte FXS1
+        // header) so the chunk's tag check rejects it.
+        data[9] ^= 0x01;
       }
       const pt = aeadOpen(variant.id, hexToBytes(keyHex), hexToBytes(nonceHex), hexToBytes(aadHex), data);
       setRecovered(fromUtf8(pt));
@@ -141,8 +142,8 @@ export default function Demo() {
               <b>{sealed.length}</b> bytes
             </span>
             <span>{variant.name}</span>
-            <span>16-byte tag</span>
-            <span>ciphertext ‖ tag</span>
+            <span>FXS1 stream</span>
+            <span>9-byte header + chunks</span>
           </div>
           <code class="demo-b64 mono">{toBase64(sealed)}</code>
         </div>
@@ -160,10 +161,10 @@ export default function Demo() {
       )}
 
       <p class="demo-note">
-        Runs entirely in your browser, over the reference Rust cipher compiled to WebAssembly. The output is ciphertext
-        followed by the 16-byte tag, the same framing the CLIs use, so it decrypts with <code>foxtrot decrypt</code>.
-        The reduced-round variants (ChaCha8 / ChaCha12) are nonstandard and have no official test vectors;{" "}
-        <strong>this is a demo, not a secure tool</strong>.
+        Runs entirely in your browser, over the reference Rust cipher compiled to WebAssembly. The output is a complete
+        FXS1 file (a 9-byte header then chunked, individually authenticated segments), the same streaming format the CLIs
+        read, so it decrypts with <code>foxtrot decrypt</code>. The reduced-round variants (ChaCha8 / ChaCha12) are
+        nonstandard and have no official test vectors; <strong>this is a demo, not a secure tool</strong>.
       </p>
     </div>
   );

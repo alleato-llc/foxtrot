@@ -1,11 +1,13 @@
 // Command foxtrot is a ChaCha-Poly1305 authenticated-encryption CLI over files or
-// stdio. It supports the ChaCha8/12/20-Poly1305 and XChaCha20-Poly1305 variants via
-// --variant, using only the standard library plus the foxtrot AEAD.
+// stdio, using the FXS1 chunked streaming format. It supports the ChaCha8/12/20-
+// Poly1305 and XChaCha20-Poly1305 variants via --variant, using only the standard
+// library plus the foxtrot AEAD.
 //
-// The on-disk layout is the standard combined-AEAD framing: encrypt writes the
-// ciphertext followed by the 16-byte tag, and decrypt expects the same. The other
-// foxtrot CLIs use the identical layout and variants, so their outputs decrypt across
-// all ports.
+// The on-disk layout is FXS1 (a 9-byte header then authenticated chunks); see the
+// foxtrot::stream module. Both directions run in constant memory and work on pipes:
+// encrypt writes the header then each chunk's ct || tag as it is sealed, and decrypt
+// verifies each chunk before releasing its plaintext. The Go and TypeScript foxtrot
+// CLIs use the identical format and variants, so their outputs decrypt across ports.
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -13,7 +15,6 @@
 #include <iostream>
 #include <optional>
 #include <span>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -21,6 +22,7 @@
 #include <sys/mman.h>
 
 #include "foxtrot/chacha20poly1305.hpp"
+#include "foxtrot/stream.hpp"
 #include "secure_wipe.hpp"
 
 namespace {
@@ -28,17 +30,16 @@ namespace {
 constexpr const char* kVersion = "0.1.0";
 
 constexpr const char* kUsage =
-    "foxtrot - ChaCha-Poly1305 authenticated encryption (RFC 8439 + variants)\n"
+    "foxtrot - ChaCha-Poly1305 authenticated encryption (FXS1 streaming format)\n"
     "\n"
     "USAGE:\n"
     "    foxtrot <encrypt|decrypt> --key <hex> --nonce <hex> [--variant <name>] "
     "[--aad <hex>] [--in <path>] [--out <path>]\n"
     "\n"
     "ARGS:\n"
-    "    encrypt    input is plaintext; output is ciphertext followed by the 16-byte "
-    "tag\n"
-    "    decrypt    input is ciphertext followed by the 16-byte tag; output is "
-    "plaintext\n"
+    "    encrypt    input is plaintext; output is an FXS1 stream (header + "
+    "authenticated chunks)\n"
+    "    decrypt    input is an FXS1 stream; output is the recovered plaintext\n"
     "\n"
     "OPTIONS:\n"
     "    --key <hex>       32-byte key, hex-encoded (64 hex chars)         "
@@ -64,7 +65,11 @@ constexpr const char* kUsage =
     "    chacha12    reduced-round speed variant; nonstandard, no official vectors\n"
     "    chacha8     reduced-round speed variant; nonstandard, no official vectors\n"
     "\n"
-    "A key and nonce must never be reused together for two different messages.";
+    "The output is the FXS1 chunked streaming format: a 9-byte header followed by\n"
+    "64 KiB plaintext chunks, each authenticated. Large files encrypt and decrypt in\n"
+    "constant memory, on pipes, with each chunk verified before its plaintext is\n"
+    "released. A key and nonce must never be reused together for two different "
+    "messages.";
 
 struct CliError {
     std::string message;
@@ -99,37 +104,6 @@ std::vector<std::uint8_t> unhex(std::string_view s, const std::string& what) {
     return out;
 }
 
-std::vector<std::uint8_t> read_input(const std::string& path) {
-    if (path.empty()) {
-        std::vector<std::uint8_t> data;
-        char buf[4096];
-        while (std::cin.read(buf, sizeof(buf)) || std::cin.gcount() > 0) {
-            data.insert(data.end(), buf, buf + std::cin.gcount());
-            if (!std::cin) break;
-        }
-        return data;
-    }
-    std::ifstream f(path, std::ios::binary);
-    if (!f) fail("reading " + path + ": cannot open file");
-    std::vector<std::uint8_t> data((std::istreambuf_iterator<char>(f)),
-                                   std::istreambuf_iterator<char>());
-    return data;
-}
-
-void write_output(const std::string& path, std::span<const std::uint8_t> data) {
-    if (path.empty()) {
-        std::cout.write(reinterpret_cast<const char*>(data.data()),
-                        static_cast<std::streamsize>(data.size()));
-        if (!std::cout) fail("writing stdout failed");
-        return;
-    }
-    std::ofstream f(path, std::ios::binary);
-    if (!f) fail("writing " + path + ": cannot open file");
-    f.write(reinterpret_cast<const char*>(data.data()),
-            static_cast<std::streamsize>(data.size()));
-    if (!f) fail("writing " + path + " failed");
-}
-
 foxtrot::aead::Variant parse_variant(const std::string& name) {
     using foxtrot::aead::Variant;
     if (name.empty() || name == "chacha20") return Variant::ChaCha20Poly1305;
@@ -141,12 +115,163 @@ foxtrot::aead::Variant parse_variant(const std::string& name) {
 }
 
 std::string aead_error(foxtrot::aead::Error e, foxtrot::aead::Variant v) {
-    if (e == foxtrot::aead::Error::NonceSize) {
+    using foxtrot::aead::Error;
+    if (e == Error::NonceSize) {
         std::size_t n = foxtrot::aead::nonce_size(v);
         return "--nonce must be " + std::to_string(n) + " bytes (" +
                std::to_string(n * 2) + " hex chars) for this variant";
     }
+    if (e == Error::MalformedStream) return "input is not a valid FXS1 stream";
     return "authentication failed";
+}
+
+// An input stream: a file or stdin.
+class Reader {
+   public:
+    explicit Reader(const std::string& path) {
+        if (path.empty()) {
+            in_ = &std::cin;
+        } else {
+            file_.open(path, std::ios::binary);
+            if (!file_) fail("reading " + path + ": cannot open file");
+            in_ = &file_;
+        }
+    }
+
+    // fill reads up to buf.size() bytes, returning the number read (fewer at EOF).
+    std::size_t fill(std::span<std::uint8_t> buf) {
+        in_->read(reinterpret_cast<char*>(buf.data()),
+                  static_cast<std::streamsize>(buf.size()));
+        std::streamsize got = in_->gcount();
+        if (in_->bad()) fail("reading input failed");
+        return static_cast<std::size_t>(got);
+    }
+
+   private:
+    std::istream* in_ = nullptr;
+    std::ifstream file_;
+};
+
+// An output stream: a file or stdout. Tracks the path so a partial file can be
+// removed on auth failure during decrypt.
+class Writer {
+   public:
+    explicit Writer(const std::string& path) : path_(path) {
+        if (path.empty()) {
+            out_ = &std::cout;
+        } else {
+            file_.open(path, std::ios::binary);
+            if (!file_) fail("writing " + path + ": cannot open file");
+            out_ = &file_;
+        }
+    }
+
+    void write(std::span<const std::uint8_t> data) {
+        out_->write(reinterpret_cast<const char*>(data.data()),
+                    static_cast<std::streamsize>(data.size()));
+        if (!*out_) fail(path_.empty() ? "writing stdout failed"
+                                       : "writing " + path_ + " failed");
+    }
+
+    void flush() {
+        out_->flush();
+        if (!*out_) fail(path_.empty() ? "writing stdout failed"
+                                       : "writing " + path_ + " failed");
+    }
+
+    // discard closes any output file and removes it (used after auth failure).
+    void discard() {
+        if (!path_.empty()) {
+            file_.close();
+            std::remove(path_.c_str());
+        }
+    }
+
+   private:
+    std::string path_;
+    std::ostream* out_ = nullptr;
+    std::ofstream file_;
+};
+
+// Encrypt: write the header, read chunk_size plaintext at a time, seal each chunk,
+// and write ct || tag as it comes. Constant memory.
+void do_encrypt(foxtrot::aead::Variant variant,
+                const std::array<std::uint8_t, 32>& key,
+                std::span<const std::uint8_t> nonce,
+                std::span<const std::uint8_t> aad, const std::string& in_path,
+                const std::string& out_path) {
+    auto enc = foxtrot::stream::StreamEncryptor::make(variant, key, nonce, aad);
+    if (!enc) fail(aead_error(enc.error(), variant));
+
+    Reader reader(in_path);
+    Writer writer(out_path);
+
+    auto header = enc->header();
+    writer.write(header);
+
+    std::vector<std::uint8_t> buf(foxtrot::stream::chunk_size);
+    for (;;) {
+        std::size_t n = reader.fill(buf);
+        if (n == 0) break;
+        auto out = enc->update(std::span<const std::uint8_t>(buf.data(), n));
+        if (!out.empty()) writer.write(out);
+        if (n < buf.size()) break;
+    }
+    auto last = enc->finalize();
+    writer.write(last);
+    writer.flush();
+}
+
+// Decrypt: read the 9-byte header, build the decryptor, then read segments of
+// chunk_size + tag_size bytes with one-segment look-ahead to mark the last. Verify
+// each chunk before writing it. On auth failure, delete any --out file and fail.
+// Constant memory.
+void do_decrypt(foxtrot::aead::Variant variant,
+                const std::array<std::uint8_t, 32>& key,
+                std::span<const std::uint8_t> nonce,
+                std::span<const std::uint8_t> aad, const std::string& in_path,
+                const std::string& out_path) {
+    using foxtrot::stream::chunk_size;
+    using foxtrot::stream::header_len;
+
+    Reader reader(in_path);
+
+    std::array<std::uint8_t, header_len> header{};
+    std::size_t got = reader.fill(header);
+    if (got < header_len) fail("input is too short to contain an FXS1 header");
+
+    auto dec = foxtrot::stream::StreamDecryptor::make(variant, key, nonce, header, aad);
+    if (!dec) fail(aead_error(dec.error(), variant));
+
+    Writer writer(out_path);
+    const std::size_t seg_len = chunk_size + foxtrot::aead::tag_size;
+
+    // One-segment look-ahead: hold a segment until we know whether more bytes follow.
+    // A segment is the last iff the read after it yields nothing.
+    std::vector<std::uint8_t> current(seg_len);
+    std::size_t cur_len = reader.fill(current);
+
+    for (;;) {
+        std::vector<std::uint8_t> next(seg_len);
+        std::size_t next_len = reader.fill(next);
+        bool is_last = next_len == 0;
+
+        auto pt = dec->decrypt_chunk(
+            std::span<const std::uint8_t>(current.data(), cur_len), is_last);
+        if (!pt) {
+            // Verify-before-emit failed: nothing further is written. Remove a partial
+            // --out file and fail.
+            writer.discard();
+            fail("authentication failed");
+        }
+        writer.write(*pt);
+
+        if (is_last) break;
+        current = std::move(next);
+        cur_len = next_len;
+    }
+
+    writer.flush();
 }
 
 int run(const std::vector<std::string>& args) {
@@ -224,28 +349,11 @@ int run(const std::vector<std::string>& args) {
     } key_guard{key};
     ::mlock(key.data(), key.size());  // best-effort; ignore failure
 
-    std::vector<std::uint8_t> input = read_input(in_path);
-    std::vector<std::uint8_t> output;
-
     if (encrypting) {
-        auto res = foxtrot::aead::seal(variant, key, nonce, aad, input);
-        if (!res) fail(aead_error(res.error(), variant));
-        output = std::move(res->first);
-        output.insert(output.end(), res->second.begin(), res->second.end());
+        do_encrypt(variant, key, nonce, aad, in_path, out_path);
     } else {
-        if (input.size() < foxtrot::aead::tag_size)
-            fail("input is too short to contain a tag");
-        std::span<const std::uint8_t> ct(input.data(),
-                                         input.size() - foxtrot::aead::tag_size);
-        std::span<const std::uint8_t> tag(
-            input.data() + input.size() - foxtrot::aead::tag_size,
-            foxtrot::aead::tag_size);
-        auto res = foxtrot::aead::open(variant, key, nonce, aad, ct, tag);
-        if (!res) fail(aead_error(res.error(), variant));
-        output = std::move(*res);
+        do_decrypt(variant, key, nonce, aad, in_path, out_path);
     }
-
-    write_output(out_path, output);
     return 0;
 }
 

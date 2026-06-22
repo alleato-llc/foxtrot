@@ -13,6 +13,7 @@
 #include "foxtrot/chacha.hpp"
 #include "foxtrot/chacha20poly1305.hpp"
 #include "foxtrot/poly1305.hpp"
+#include "foxtrot/stream.hpp"
 
 namespace {
 
@@ -393,6 +394,232 @@ void test_cross_port_fixtures() {
           "signet tag fixture");
 }
 
+// --- FXS1 streaming tests ---
+
+namespace strm = foxtrot::stream;
+
+const std::array<std::uint8_t, 32> kStreamKey = {
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a,
+    0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15,
+    0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f};
+
+std::vector<std::uint8_t> stream_nonce(aead::Variant v) {
+    return std::vector<std::uint8_t>(
+        v == aead::Variant::XChaCha20Poly1305 ? 24 : 12, 0);
+}
+
+// Encrypt end to end with a single update.
+std::vector<std::uint8_t> encrypt_all(aead::Variant v,
+                                      std::span<const std::uint8_t> aad,
+                                      std::span<const std::uint8_t> pt) {
+    auto enc = strm::StreamEncryptor::make(v, kStreamKey, stream_nonce(v), aad);
+    auto header = enc->header();
+    auto out = std::vector<std::uint8_t>(header.begin(), header.end());
+    auto body = enc->update(pt);
+    out.insert(out.end(), body.begin(), body.end());
+    auto last = enc->finalize();
+    out.insert(out.end(), last.begin(), last.end());
+    return out;
+}
+
+// Decrypt a whole FXS1 file with the same one-segment look-ahead the CLI uses.
+std::expected<std::vector<std::uint8_t>, aead::Error> decrypt_all(
+    aead::Variant v, std::span<const std::uint8_t> aad,
+    std::span<const std::uint8_t> file) {
+    const std::size_t seg_len = strm::chunk_size + aead::tag_size;
+    std::span<const std::uint8_t> header = file.subspan(0, strm::header_len);
+    std::span<const std::uint8_t> body = file.subspan(strm::header_len);
+    auto dec = strm::StreamDecryptor::make(v, kStreamKey, stream_nonce(v), header, aad);
+    if (!dec) return std::unexpected(dec.error());
+    std::vector<std::uint8_t> out;
+    for (;;) {
+        std::size_t take = std::min(body.size(), seg_len);
+        std::span<const std::uint8_t> segment = body.subspan(0, take);
+        std::span<const std::uint8_t> rest = body.subspan(take);
+        bool is_last = rest.empty();
+        auto pt = dec->decrypt_chunk(segment, is_last);
+        if (!pt) return std::unexpected(pt.error());
+        out.insert(out.end(), pt->begin(), pt->end());
+        if (is_last) break;
+        body = rest;
+    }
+    return out;
+}
+
+std::vector<std::uint8_t> pattern(std::size_t n) {
+    std::vector<std::uint8_t> v(n);
+    for (std::size_t i = 0; i < n; ++i) v[i] = static_cast<std::uint8_t>(i % 251);
+    return v;
+}
+
+const aead::Variant kAllVariants[] = {
+    aead::Variant::ChaCha8Poly1305, aead::Variant::ChaCha12Poly1305,
+    aead::Variant::ChaCha20Poly1305, aead::Variant::XChaCha20Poly1305};
+
+void test_stream_round_trips() {
+    auto aad = unhex("f0f1f2f3");
+    const std::size_t cs = strm::chunk_size;
+    std::size_t sizes[] = {cs - 1, cs, cs + 1, 2 * cs, 3 * cs + 123};
+    for (auto v : kAllVariants) {
+        for (std::size_t n : sizes) {
+            auto pt = pattern(n);
+            auto file = encrypt_all(v, aad, pt);
+            auto got = decrypt_all(v, aad, file);
+            check(got.has_value() && equal(*got, pt),
+                  "stream round-trip size " + std::to_string(n));
+        }
+    }
+}
+
+void test_stream_empty() {
+    auto aad = unhex("f0f1f2f3");
+    for (auto v : kAllVariants) {
+        std::vector<std::uint8_t> empty;
+        auto file = encrypt_all(v, aad, empty);
+        check(file.size() == strm::header_len + aead::tag_size,
+              "stream empty one final segment");
+        auto got = decrypt_all(v, aad, file);
+        check(got.has_value() && got->empty(), "stream empty round-trip");
+    }
+}
+
+void test_stream_exact_multiple() {
+    auto aad = unhex("f0f1f2f3");
+    const std::size_t cs = strm::chunk_size;
+    auto v = aead::Variant::ChaCha20Poly1305;
+    auto pt = pattern(2 * cs);
+    auto file = encrypt_all(v, aad, pt);
+    // Exactly two segments, no extra empty trailing segment.
+    check(file.size() == strm::header_len + 2 * (cs + aead::tag_size),
+          "stream exact multiple no extra segment");
+    auto got = decrypt_all(v, aad, file);
+    check(got.has_value() && equal(*got, pt), "stream exact multiple round-trip");
+}
+
+void test_stream_truncation() {
+    auto aad = unhex("f0f1f2f3");
+    const std::size_t cs = strm::chunk_size;
+    auto v = aead::Variant::ChaCha20Poly1305;
+    auto pt = pattern(2 * cs + 7);
+    auto file = encrypt_all(v, aad, pt);
+    // Drop the final segment; the now-final full segment carries lastFlag=0, fail.
+    std::size_t keep = strm::header_len + 2 * (cs + aead::tag_size);
+    std::vector<std::uint8_t> truncated(file.begin(), file.begin() + keep);
+    auto r1 = decrypt_all(v, aad, truncated);
+    check(!r1.has_value() && r1.error() == aead::Error::Open,
+          "stream truncation detected");
+    // Drop one trailing tag byte: malformed or auth failure.
+    std::vector<std::uint8_t> chopped(file.begin(), file.end() - 1);
+    auto r2 = decrypt_all(v, aad, chopped);
+    check(!r2.has_value(), "stream chopped tag detected");
+}
+
+void test_stream_tamper() {
+    auto aad = unhex("f0f1f2f3");
+    const std::size_t cs = strm::chunk_size;
+    auto v = aead::Variant::ChaCha20Poly1305;
+    auto pt = pattern(cs + 50);
+    auto file = encrypt_all(v, aad, pt);
+
+    auto t1 = file;
+    t1[strm::header_len + 5] ^= 0x01;  // ciphertext byte
+    check(!decrypt_all(v, aad, t1).has_value(), "stream tamper ciphertext");
+
+    auto t2 = file;
+    t2[4] ^= 0x01;  // header variant byte (in segment 0 AAD)
+    check(!decrypt_all(v, aad, t2).has_value(), "stream tamper header");
+
+    auto t3 = file;
+    t3.back() ^= 0x01;  // final tag byte
+    check(!decrypt_all(v, aad, t3).has_value(), "stream tamper tag");
+
+    // Wrong user AAD fails.
+    auto wrong_aad = unhex("ffffffff");
+    check(!decrypt_all(v, wrong_aad, file).has_value(), "stream wrong aad");
+}
+
+void test_stream_update_independence() {
+    auto aad = unhex("f0f1f2f3");
+    const std::size_t cs = strm::chunk_size;
+    auto v = aead::Variant::ChaCha20Poly1305;
+    auto pt = pattern(3 * cs + 123);
+    auto reference = encrypt_all(v, aad, pt);
+
+    std::size_t steps[] = {1, 7, 1000, cs - 1, cs, cs + 1, 100000};
+    for (std::size_t step : steps) {
+        auto enc = strm::StreamEncryptor::make(v, kStreamKey, stream_nonce(v), aad);
+        auto header = enc->header();
+        std::vector<std::uint8_t> out(header.begin(), header.end());
+        std::size_t off = 0;
+        while (off < pt.size()) {
+            std::size_t end = std::min(off + step, pt.size());
+            auto body = enc->update(
+                std::span<const std::uint8_t>(pt.data() + off, end - off));
+            out.insert(out.end(), body.begin(), body.end());
+            off = end;
+        }
+        auto last = enc->finalize();
+        out.insert(out.end(), last.begin(), last.end());
+        check(equal(out, reference),
+              "stream update independence step " + std::to_string(step));
+    }
+}
+
+void test_stream_header_validation() {
+    auto bad_magic = unhex("5858585802000100" "00");
+    check(!strm::decode_header(bad_magic).has_value(), "stream bad magic rejected");
+    auto bad_variant = unhex("46585331" "ff" "00010000");
+    check(!strm::decode_header(bad_variant).has_value(),
+          "stream unknown variant rejected");
+    auto short_hdr = unhex("4658533102");
+    check(!strm::decode_header(short_hdr).has_value(), "stream short header rejected");
+    auto ok = strm::encode_header(aead::Variant::XChaCha20Poly1305);
+    auto parsed = strm::decode_header(ok);
+    check(parsed.has_value() &&
+              parsed->variant == aead::Variant::XChaCha20Poly1305 &&
+              parsed->chunk_size == strm::chunk_size,
+          "stream header round-trip");
+
+    // A variant override disagreeing with the header is rejected.
+    auto file = encrypt_all(aead::Variant::ChaCha20Poly1305, unhex("f0f1f2f3"),
+                            bytes("x"));
+    std::span<const std::uint8_t> hdr(file.data(), strm::header_len);
+    auto mism = strm::StreamDecryptor::make(aead::Variant::ChaCha8Poly1305,
+                                            kStreamKey, stream_nonce(aead::Variant::ChaCha8Poly1305),
+                                            hdr, unhex("f0f1f2f3"));
+    check(!mism.has_value() && mism.error() == aead::Error::MalformedStream,
+          "stream variant mismatch rejected");
+}
+
+void test_stream_fixtures() {
+    auto aad = unhex("f0f1f2f3");
+    auto pt = unhex("666f7874726f742063726f73732d706f727420766563746f72");
+    struct Fix {
+        aead::Variant v;
+        std::string out;
+    };
+    Fix fixes[] = {
+        {aead::Variant::ChaCha8Poly1305,
+         "465853310000010000a5a89a9115e9639dbb0ffb96a63ed5bf865079f10e76af"
+         "7371c7a52442ca2363433ed3266a62442abe"},
+        {aead::Variant::ChaCha12Poly1305,
+         "465853310100010000cf97beb03cdd2958c7c4243c46b4e5f7b3215295d4cb47a"
+         "b02503996c3e65de25b01235bffd5631050"},
+        {aead::Variant::ChaCha20Poly1305,
+         "465853310200010000231ba5c592d842d21d45a820475335c03b02e2026e86df4"
+         "f620be7bd1d260fd70b991543b30845c5f3"},
+        {aead::Variant::XChaCha20Poly1305,
+         "465853310300010000231ba5c592d842d21d45a820475335c03b02e2026e86df4"
+         "f6299cd618d08c1ff5a10f88a24e7947cdb"},
+    };
+    for (const auto& f : fixes) {
+        auto file = encrypt_all(f.v, aad, pt);
+        check(to_hex(file) == f.out, "FXS1 fixture " + f.out.substr(0, 10));
+        auto got = decrypt_all(f.v, aad, file);
+        check(got.has_value() && equal(*got, pt), "FXS1 fixture decrypt");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -410,6 +637,14 @@ int main() {
     test_empty();
     test_in_place_agrees();
     test_cross_port_fixtures();
+    test_stream_round_trips();
+    test_stream_empty();
+    test_stream_exact_multiple();
+    test_stream_truncation();
+    test_stream_tamper();
+    test_stream_update_independence();
+    test_stream_header_validation();
+    test_stream_fixtures();
 
     std::cout << "passed: " << g_passed << ", failed: " << g_failed << "\n";
     return g_failed == 0 ? 0 : 1;

@@ -53,7 +53,35 @@ byte[] plaintext = ChaChaPoly1305.open(Variant.CHACHA20_POLY1305, key, nonce, aa
 ```
 
 `sealInPlace` / `openInPlace` operate on a caller-owned buffer and return / take the
-tag separately.
+tag separately. These one-shot calls are the RFC primitive and stay pinned to the
+published vectors.
+
+### Streaming (FXS1)
+
+`Stream` is the FXS1 chunked streaming layer, the STREAM construction (as used by age
+and libsodium's secretstream) built on the one-shot AEAD. It lets arbitrarily large
+inputs be encrypted and decrypted in constant memory, with each chunk authenticated
+before its plaintext is released. An FXS1 file is a 9-byte header
+(`"FXS1" || variant || chunkSize(u32 BE)`) followed by authenticated chunks; a
+per-file subkey is derived with HChaCha20 so per-chunk nonces are a pure counter.
+
+```java
+import com.alleato.foxtrot.Stream.StreamEncryptor;
+import com.alleato.foxtrot.Stream.StreamDecryptor;
+
+StreamEncryptor enc = new StreamEncryptor(Variant.CHACHA20_POLY1305, key, nonce, aad);
+out.write(enc.header());          // 9-byte FXS1 header first
+out.write(enc.update(data));      // emits full non-last chunks as ct||tag
+out.write(enc.finalizeStream());  // seals the final chunk (always one segment)
+
+StreamDecryptor dec = new StreamDecryptor(variant, key, nonce, header, aad);
+byte[] plaintext = dec.decryptChunk(segment, isLast);
+// throws AuthenticationException on a bad tag, MalformedStreamException on a bad
+// header / variant mismatch / a segment too short to hold a tag
+```
+
+The per-chunk primitive is the same `seal`/`open`; XChaCha20 maps to 20-round
+ChaCha20 there because its extended nonce is already spent on the subkey step.
 
 ### Secret memory
 
@@ -75,9 +103,14 @@ Two command-line tools share the surface of the other ports.
 foxtrot <encrypt|decrypt> --key <hex> --nonce <hex> [--variant <name>] [--aad <hex>] [--in <path>] [--out <path>]
 ```
 
-`encrypt` writes the ciphertext followed by the 16-byte tag; `decrypt` expects the
-same. This framing is a cross-port contract: any port's output decrypts with any
-other port's CLI.
+`encrypt` writes an FXS1 stream (a 9-byte header then 64 KiB authenticated chunks);
+`decrypt` reads it back. Both directions run in constant memory and work on pipes:
+each chunk is verified before its plaintext is released, and on an auth failure
+`decrypt` deletes any `--out` file and exits 1 with `foxtrot: authentication failed`.
+The FXS1 format is a cross-port contract: any port's output decrypts with any other
+port's CLI. (This replaces the older bare `ciphertext || tag` CLI layout; the library
+`seal`/`open` still produce that RFC framing and stay pinned to the published
+vectors.)
 
 `signet` is the Poly1305 one-time MAC tool:
 

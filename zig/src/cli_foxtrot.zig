@@ -1,14 +1,18 @@
-//! The foxtrot CLI: ChaCha-Poly1305 authenticated encryption over files or stdio.
-//! It supports the ChaCha8/12/20-Poly1305 and XChaCha20-Poly1305 variants via
-//! --variant, using only the Zig standard library plus the foxtrot library.
+//! The foxtrot CLI: ChaCha-Poly1305 authenticated encryption over files or stdio,
+//! using the FXS1 chunked streaming format. It supports the ChaCha8/12/20-Poly1305
+//! and XChaCha20-Poly1305 variants via --variant, using only the Zig standard
+//! library plus the foxtrot library.
 //!
-//! The on-disk layout is the standard combined-AEAD framing: encrypt writes the
-//! ciphertext followed by the 16-byte tag, and decrypt expects the same. The Rust,
-//! Go, and TypeScript foxtrot CLIs use the identical layout and variants, so their
+//! The on-disk layout is FXS1 (a 9-byte header then authenticated chunks); see the
+//! foxtrot `stream` module. Both directions run in constant memory and work on
+//! pipes: `encrypt` writes the header then each chunk's `ct || tag` as it is sealed,
+//! and `decrypt` verifies each chunk before releasing its plaintext. The Rust, Go,
+//! and TypeScript foxtrot CLIs use the identical format and variants, so their
 //! outputs decrypt across all ports.
 
 const std = @import("std");
 const foxtrot = @import("foxtrot");
+const stream = foxtrot.stream;
 
 // POSIX mlock/munlock (libc), used best-effort to keep the decoded key buffer out
 // of swap. The foxtrot library module stays libc-free; only this CLI links libc.
@@ -17,15 +21,18 @@ extern "c" fn munlock(addr: *const anyopaque, len: usize) c_int;
 
 const version = "0.1.0";
 
+const chunk_size: usize = stream.chunk_size;
+const seg_len: usize = chunk_size + foxtrot.tag_size;
+
 const usage =
-    \\foxtrot - ChaCha-Poly1305 authenticated encryption (RFC 8439 + variants)
+    \\foxtrot - ChaCha-Poly1305 authenticated encryption (FXS1 streaming format)
     \\
     \\USAGE:
     \\    foxtrot <encrypt|decrypt> --key <hex> --nonce <hex> [--variant <name>] [--aad <hex>] [--in <path>] [--out <path>]
     \\
     \\ARGS:
-    \\    encrypt    input is plaintext; output is ciphertext followed by the 16-byte tag
-    \\    decrypt    input is ciphertext followed by the 16-byte tag; output is plaintext
+    \\    encrypt    input is plaintext; output is an FXS1 stream (header + authenticated chunks)
+    \\    decrypt    input is an FXS1 stream; output is the recovered plaintext
     \\
     \\OPTIONS:
     \\    --key <hex>       32-byte key, hex-encoded (64 hex chars)         [required]
@@ -44,7 +51,10 @@ const usage =
     \\    chacha12    reduced-round speed variant; nonstandard, no official vectors
     \\    chacha8     reduced-round speed variant; nonstandard, no official vectors
     \\
-    \\A key and nonce must never be reused together for two different messages.
+    \\The output is the FXS1 chunked streaming format: a 9-byte header followed by
+    \\64 KiB plaintext chunks, each authenticated. Large files encrypt and decrypt in
+    \\constant memory, on pipes, with each chunk verified before its plaintext is
+    \\released. A key and nonce must never be reused together for two different messages.
     \\
 ;
 
@@ -76,43 +86,19 @@ fn unhex(a: std.mem.Allocator, s: []const u8) ![]u8 {
     return out;
 }
 
-fn readInput(a: std.mem.Allocator, io: std.Io, path: ?[]const u8) []u8 {
-    if (path) |p| {
-        const f = std.Io.Dir.cwd().openFile(io, p, .{}) catch fail("reading {s}: cannot open", .{p});
-        defer f.close(io);
-        var rbuf: [64 * 1024]u8 = undefined;
-        var fr = f.reader(io, &rbuf);
-        return fr.interface.allocRemaining(a, .unlimited) catch fail("reading {s}", .{p});
-    }
-    var stdin = std.Io.File.stdin();
-    var rbuf: [64 * 1024]u8 = undefined;
-    var fr = stdin.reader(io, &rbuf);
-    return fr.interface.allocRemaining(a, .unlimited) catch fail("reading stdin", .{});
-}
-
-fn writeOutput(io: std.Io, path: ?[]const u8, data: []const u8) void {
-    if (path) |p| {
-        const f = std.Io.Dir.cwd().createFile(io, p, .{}) catch fail("writing {s}: cannot create", .{p});
-        defer f.close(io);
-        var wbuf: [64 * 1024]u8 = undefined;
-        var fw = f.writer(io, &wbuf);
-        fw.interface.writeAll(data) catch fail("writing {s}", .{p});
-        fw.interface.flush() catch fail("writing {s}", .{p});
-        return;
-    }
-    var stdout = std.Io.File.stdout();
-    var wbuf: [64 * 1024]u8 = undefined;
-    var fw = stdout.writer(io, &wbuf);
-    fw.interface.writeAll(data) catch fail("writing stdout", .{});
-    fw.interface.flush() catch fail("writing stdout", .{});
-}
-
 fn parseVariant(name: []const u8) foxtrot.Variant {
     if (name.len == 0 or std.mem.eql(u8, name, "chacha20")) return .chacha20;
     if (std.mem.eql(u8, name, "chacha8")) return .chacha8;
     if (std.mem.eql(u8, name, "chacha12")) return .chacha12;
     if (std.mem.eql(u8, name, "xchacha20")) return .xchacha20;
     fail("unknown variant \"{s}\" (chacha8|chacha12|chacha20|xchacha20)", .{name});
+}
+
+/// Read exactly buf.len bytes, or fewer at EOF; return the number filled. Wraps the
+/// reader's short-read primitive so a full chunk is assembled even when the OS hands
+/// back partial reads (common on pipes).
+fn readFill(r: *std.Io.Reader, buf: []u8) usize {
+    return r.readSliceShort(buf) catch fail("reading input", .{});
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -214,34 +200,194 @@ pub fn main(init: std.process.Init) !void {
     }
     defer if (aad_owned) |x| a.free(x);
 
-    const input = readInput(a, io, in_path);
-    defer a.free(input);
-
     if (encrypting) {
-        const res = foxtrot.seal(a, variant, &key, nonce, aad, input) catch |e| handleErr(e, variant);
-        defer a.free(res.ciphertext);
-        const output = a.alloc(u8, res.ciphertext.len + foxtrot.tag_size) catch fail("out of memory", .{});
-        defer a.free(output);
-        @memcpy(output[0..res.ciphertext.len], res.ciphertext);
-        @memcpy(output[res.ciphertext.len..], res.tag[0..]);
-        writeOutput(io, out_path, output);
+        doEncrypt(a, io, variant, &key, nonce, aad, in_path, out_path);
     } else {
-        if (input.len < foxtrot.tag_size) fail("input is too short to contain a tag", .{});
-        const ct = input[0 .. input.len - foxtrot.tag_size];
-        const tag = input[input.len - foxtrot.tag_size ..];
-        const pt = foxtrot.open(a, variant, &key, nonce, aad, ct, tag) catch |e| handleErr(e, variant);
-        defer a.free(pt);
-        writeOutput(io, out_path, pt);
+        doDecrypt(a, io, variant, &key, nonce, aad, in_path, out_path);
     }
+}
+
+/// Encrypt: write the header, read chunk_size plaintext at a time, seal each chunk,
+/// and write `ct || tag` as it comes. Constant memory, works on pipes and files.
+fn doEncrypt(
+    a: std.mem.Allocator,
+    io: std.Io,
+    variant: foxtrot.Variant,
+    key: *const [32]u8,
+    nonce: []const u8,
+    aad: []const u8,
+    in_path: ?[]const u8,
+    out_path: ?[]const u8,
+) void {
+    const enc_init = stream.StreamEncryptor.init(a, variant, key, nonce, aad) catch |e| handleErr(e, variant);
+    var enc = enc_init.encryptor;
+    defer enc.deinit();
+    const header = enc_init.header;
+
+    // Input reader.
+    var in_file: ?std.Io.File = null;
+    defer if (in_file) |f| f.close(io);
+    var rbuf: [64 * 1024]u8 = undefined;
+    var reader: *std.Io.Reader = undefined;
+    var fr_storage: std.Io.File.Reader = undefined;
+    if (in_path) |p| {
+        const f = std.Io.Dir.cwd().openFile(io, p, .{}) catch fail("reading {s}: cannot open", .{p});
+        in_file = f;
+        fr_storage = f.reader(io, &rbuf);
+        reader = &fr_storage.interface;
+    } else {
+        const f = std.Io.File.stdin();
+        fr_storage = f.reader(io, &rbuf);
+        reader = &fr_storage.interface;
+    }
+
+    // Output writer.
+    var out_file: ?std.Io.File = null;
+    defer if (out_file) |f| f.close(io);
+    var wbuf: [64 * 1024]u8 = undefined;
+    var writer: *std.Io.Writer = undefined;
+    var fw_storage: std.Io.File.Writer = undefined;
+    if (out_path) |p| {
+        const f = std.Io.Dir.cwd().createFile(io, p, .{}) catch fail("writing {s}: cannot create", .{p});
+        out_file = f;
+        fw_storage = f.writer(io, &wbuf);
+        writer = &fw_storage.interface;
+    } else {
+        const f = std.Io.File.stdout();
+        fw_storage = f.writer(io, &wbuf);
+        writer = &fw_storage.interface;
+    }
+
+    writer.writeAll(&header) catch fail("writing output", .{});
+
+    // Read one chunk's worth at a time; feed the encryptor and flush whatever full
+    // non-last chunks it emits. The encryptor holds the trailing bytes back so the
+    // final chunk is sealed by finalize().
+    var buf = a.alloc(u8, chunk_size) catch fail("out of memory", .{});
+    defer a.free(buf);
+    while (true) {
+        const n = readFill(reader, buf);
+        if (n == 0) break;
+        const out = enc.update(buf[0..n]) catch fail("out of memory", .{});
+        defer a.free(out);
+        if (out.len > 0) writer.writeAll(out) catch fail("writing output", .{});
+        if (n < buf.len) break;
+    }
+    const last = enc.finalize() catch fail("out of memory", .{});
+    defer a.free(last);
+    writer.writeAll(last) catch fail("writing output", .{});
+    writer.flush() catch fail("writing output", .{});
+}
+
+/// Decrypt: read the 9-byte header, build the decryptor, then read segments of
+/// seg_len bytes with one-segment look-ahead to mark the last. Verify each chunk
+/// before writing it. On auth failure, delete any --out file and exit 1. Constant
+/// memory, works on pipes both ways.
+fn doDecrypt(
+    a: std.mem.Allocator,
+    io: std.Io,
+    variant: foxtrot.Variant,
+    key: *const [32]u8,
+    nonce: []const u8,
+    aad: []const u8,
+    in_path: ?[]const u8,
+    out_path: ?[]const u8,
+) void {
+    // Input reader.
+    var in_file: ?std.Io.File = null;
+    defer if (in_file) |f| f.close(io);
+    var rbuf: [64 * 1024]u8 = undefined;
+    var reader: *std.Io.Reader = undefined;
+    var fr_storage: std.Io.File.Reader = undefined;
+    if (in_path) |p| {
+        const f = std.Io.Dir.cwd().openFile(io, p, .{}) catch fail("reading {s}: cannot open", .{p});
+        in_file = f;
+        fr_storage = f.reader(io, &rbuf);
+        reader = &fr_storage.interface;
+    } else {
+        const f = std.Io.File.stdin();
+        fr_storage = f.reader(io, &rbuf);
+        reader = &fr_storage.interface;
+    }
+
+    var header: [stream.header_len]u8 = undefined;
+    const got = readFill(reader, &header);
+    if (got < stream.header_len) fail("input is too short to contain an FXS1 header", .{});
+    // Validate the header up front for a clear error before touching the output.
+    _ = stream.decodeHeader(&header) catch |e| handleErr(e, variant);
+
+    var dec = stream.StreamDecryptor.init(a, variant, key, nonce, &header, aad) catch |e| handleErr(e, variant);
+    defer dec.deinit();
+
+    // Output writer.
+    var out_file: ?std.Io.File = null;
+    var wbuf: [64 * 1024]u8 = undefined;
+    var fw_storage: std.Io.File.Writer = undefined;
+    var writer: *std.Io.Writer = undefined;
+    if (out_path) |p| {
+        const f = std.Io.Dir.cwd().createFile(io, p, .{}) catch fail("writing {s}: cannot create", .{p});
+        out_file = f;
+        fw_storage = f.writer(io, &wbuf);
+        writer = &fw_storage.interface;
+    } else {
+        const f = std.Io.File.stdout();
+        fw_storage = f.writer(io, &wbuf);
+        writer = &fw_storage.interface;
+    }
+
+    // Helper to delete a partial --out file then exit 1 on auth failure.
+    const authFail = struct {
+        fn run(of: *?std.Io.File, op: ?[]const u8, the_io: std.Io) noreturn {
+            if (of.*) |f| {
+                f.close(the_io);
+                of.* = null;
+            }
+            if (op) |p| std.Io.Dir.cwd().deleteFile(the_io, p) catch {};
+            std.debug.print("foxtrot: authentication failed\n", .{});
+            std.process.exit(1);
+        }
+    }.run;
+
+    // One-segment look-ahead: hold a segment until we know whether more bytes follow.
+    // A segment is the last iff the read after it yields nothing.
+    var current = a.alloc(u8, seg_len) catch fail("out of memory", .{});
+    defer a.free(current);
+    var next = a.alloc(u8, seg_len) catch fail("out of memory", .{});
+    defer a.free(next);
+
+    var cur_len = readFill(reader, current);
+    while (true) {
+        const next_len = readFill(reader, next);
+        const is_last = next_len == 0;
+
+        const pt = dec.decryptChunk(current[0..cur_len], is_last) catch {
+            // Verify-before-emit failed: nothing further is written.
+            writer.flush() catch {};
+            authFail(&out_file, out_path, io);
+        };
+        defer a.free(pt);
+        writer.writeAll(pt) catch fail("writing output", .{});
+
+        if (is_last) break;
+        // Swap current and next so the look-ahead becomes the new current.
+        const tmp = current;
+        current = next;
+        next = tmp;
+        cur_len = next_len;
+    }
+
+    writer.flush() catch fail("writing output", .{});
+    if (out_file) |f| f.close(io);
 }
 
 fn handleErr(e: anyerror, variant: foxtrot.Variant) noreturn {
     switch (e) {
-        foxtrot.Error.BadNonceLength => {
+        stream.Error.BadNonceLength => {
             const n = variant.nonceLen();
             fail("--nonce must be {d} bytes ({d} hex chars) for this variant", .{ n, n * 2 });
         },
-        foxtrot.Error.AuthFailed => fail("authentication failed", .{}),
+        stream.Error.AuthFailed => fail("authentication failed", .{}),
+        stream.Error.MalformedStream => fail("input is not a valid FXS1 stream", .{}),
         error.OutOfMemory => fail("out of memory", .{}),
         else => fail("{s}", .{@errorName(e)}),
     }
