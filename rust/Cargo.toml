@@ -1,7 +1,7 @@
 [package]
 name = "foxtrot"
-description = "A from-scratch implementation of the ChaCha20-Poly1305 AEAD (RFC 8439), with its ChaCha20 stream cipher and Poly1305 one-time MAC."
-keywords = ["cryptography", "aead", "chacha20", "poly1305", "arx"]
+description = "A from-scratch implementation of the ChaCha-Poly1305 AEAD family: ChaCha8/12/20-Poly1305 and XChaCha20-Poly1305 (RFC 8439 + draft-irtf-cfrg-xchacha), with its ChaCha stream cipher and Poly1305 one-time MAC."
+keywords = ["cryptography", "aead", "chacha20", "xchacha20", "poly1305"]
 categories = ["cryptography", "no-std"]
 version = "0.1.0"
 edition = "2021"

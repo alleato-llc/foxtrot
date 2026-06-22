@@ -7,12 +7,13 @@ index. A change is recorded in the changelog of whatever it touches, per the rou
 rule in [CLAUDE.md](CLAUDE.md).
 
 The **Core** row covers the cross-cutting pieces: the project-wide docs (`README.md`,
-this file) and cross-port decisions recorded once and pointed to from each port (for
-example the CLI output framing, which every port must agree on).
+`CLAUDE.md`, this file) and cross-port decisions recorded once and pointed to from each
+port (for example the variant set and the CLI output framing, which every port must
+agree on).
 
 | Component | Version | Changelog | Covers |
 | --- | --- | --- | --- |
-| Core | 0.1.0 | [CHANGELOG.md](CHANGELOG.md) | `README.md`, cross-port decisions |
+| Core | 0.1.0 | [CHANGELOG.md](CHANGELOG.md) | `README.md`, `CLAUDE.md`, cross-port decisions |
 | Rust port | 0.1.0 | [rust/CHANGELOG.md](rust/CHANGELOG.md) | `rust/` (the reference implementation) |
 | Go port | 0.1.0 | [go/CHANGELOG.md](go/CHANGELOG.md) | `go/` |
 | TypeScript port | 0.1.0 | [ts/CHANGELOG.md](ts/CHANGELOG.md) | `ts/` |
@@ -31,8 +32,12 @@ tracks each component from there.
   new optional feature).
 - **PATCH** - fixes and doc-only changes that do not alter behavior or output.
 
-A port's version moves independently, but the **AEAD output framing** is the shared
-contract: the `foxtrot` CLI writes ciphertext followed by the 16-byte tag, and a file
-written by any port's CLI must decrypt with every other port's CLI. That
-cross-compatibility is the one thing no port may break on its own. (The underlying
-primitives are RFC 8439, which is fixed; the framing is the only project-defined part.)
+A port's version moves independently, but the **variant set and the AEAD output
+framing** are the shared contract: the four variants (`chacha8`, `chacha12`,
+`chacha20`, `xchacha20`) must agree byte-for-byte, and the `foxtrot` CLI writes
+ciphertext followed by the 16-byte tag, so a file written by any port's CLI must
+decrypt with every other port's CLI. That cross-compatibility is the one thing no port
+may break on its own. ChaCha20-Poly1305 (RFC 8439) and XChaCha20-Poly1305/HChaCha20
+(`draft-irtf-cfrg-xchacha-03`) are pinned to published vectors; the reduced-round
+ChaCha8/12 variants have no official vectors, so the Rust reference defines their
+canonical bytes and every port asserts the same bytes (see each port's tests).

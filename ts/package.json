@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "version": "0.1.0",
-  "description": "TypeScript port of foxtrot (ChaCha20-Poly1305, RFC 8439), matching the Rust/Go implementations.",
+  "description": "TypeScript port of foxtrot: the ChaCha-Poly1305 AEAD family (ChaCha8/12/20-Poly1305 and XChaCha20-Poly1305), matching the Rust/Go implementations.",
   "bin": {
     "foxtrot": "src/cli/foxtrot.ts",
     "signet": "src/cli/signet.ts"

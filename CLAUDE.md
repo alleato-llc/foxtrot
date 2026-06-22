@@ -8,22 +8,24 @@ cross-compatible. It began as the ChaCha20-Poly1305 modules of the
 own repository; dorado stays Threefish-based and no longer ships these primitives.
 
 - `rust/` — the reference implementation: a single crate (`foxtrot`) that is
-  `no_std` with an optional `alloc` feature, plus the `foxtrot` CLI binary (gated on
-  a default-on `cli` feature). The `*_in_place` AEAD functions are allocation-free;
-  the `Vec`-returning `seal`/`open` need `alloc`. ChaCha20 uses native 32-bit ARX;
-  Poly1305 uses five 26-bit limbs. Run cargo from inside `rust/`.
+  `no_std` with an optional `alloc` feature, plus the `foxtrot` and `signet` CLI
+  binaries (gated on a default-on `cli` feature). The `*_in_place` AEAD functions are
+  allocation-free; the `Vec`-returning `seal`/`open` need `alloc`. ChaCha uses native
+  32-bit ARX; Poly1305 uses five 26-bit limbs. Run cargo from inside `rust/`.
 - `go/` — a Go module (`github.com/alleato-llc/foxtrot/go`), standard library only:
   same from-scratch primitives, same AEAD output framing. The AEAD also implements
-  the stdlib `crypto/cipher.AEAD` interface. The `foxtrot` CLI is in
-  `cmd/foxtrot/`. Run go from inside `go/`.
+  the stdlib `crypto/cipher.AEAD` interface. The `foxtrot` and `signet` CLIs are in
+  `cmd/foxtrot/` and `cmd/signet/`. Run go from inside `go/`.
 - `ts/` — a TypeScript package (`@foxtrot/ts`) for Node and the browser: same
   from-scratch primitives, same framing. The 64-bit length encoding and Poly1305
-  arithmetic use `BigInt`. The `foxtrot` CLI is `src/cli/foxtrot.ts`, run with
-  `tsx`. Run npm from inside `ts/`.
+  arithmetic use `BigInt`. The `foxtrot` and `signet` CLIs are `src/cli/*.ts`, run
+  with `tsx`. Run npm from inside `ts/`.
 
 The Rust implementation is the reference and the baseline for vectors. Each port is
-verified against the RFC 8439 test vectors, and the three CLIs produce byte-identical
-output that decrypts across all three.
+verified against published test vectors (RFC 8439 for ChaCha20-Poly1305, the
+`draft-irtf-cfrg-xchacha-03` vectors for XChaCha20/HChaCha20) plus cross-port
+known-answer tests for the reduced-round variants, and the CLIs produce
+byte-identical output that decrypts across all three.
 
 ## What it is
 
