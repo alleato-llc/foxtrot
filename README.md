@@ -68,10 +68,12 @@ foxtrot <encrypt|decrypt> --key <hex> --nonce <hex> [--variant <name>] [--aad <h
 `--key` is 32 bytes (64 hex chars). `--nonce` is 12 bytes (24 hex chars), or 24
 bytes (48 hex chars) for `xchacha20`. `--variant` is one of `chacha8`, `chacha12`,
 `chacha20` (default), or `xchacha20`. `--aad` is optional, and `--in`/`--out`
-default to stdin/stdout. `encrypt` writes the ciphertext followed by the 16-byte
-authentication tag; `decrypt` expects that same layout. The framing and all four
-variants are identical across all nine ports, so any port's output decrypts with
-any other port's CLI.
+default to stdin/stdout. The CLI file format is **FXS1**, a chunked streaming AEAD
+(a 9-byte header then 64 KiB segments, each its own authenticated ChaCha-Poly1305
+message under a per-file subkey): `encrypt` and `decrypt` both stream in constant
+memory, so arbitrarily large files work on pipes, and each chunk is verified before
+its plaintext is released. The format and all four variants are identical across all
+nine ports, so any port's output decrypts with any other port's CLI.
 
 ```
 # Rust

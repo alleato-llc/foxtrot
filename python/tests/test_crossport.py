@@ -1,6 +1,7 @@
-"""Cross-port fixtures: the four `foxtrot encrypt` outputs and the `signet` tag from
-SPEC_FOR_PORTS.md, asserted both through the library and through the CLI entry points
-(in-process and via subprocess)."""
+"""Cross-port fixtures: the four one-shot `seal` outputs (the RFC per-chunk
+primitive) asserted through the library, the four FXS1 `foxtrot encrypt` outputs
+asserted through the CLI entry points (in-process and via subprocess), and the
+`signet` tag. The CLI now emits the FXS1 streaming format, not the bare ct||tag."""
 
 import os
 import subprocess
@@ -38,6 +39,30 @@ ENCRYPT_FIXTURES = {
         Variant.XCHACHA20_POLY1305,
         NONCE24_HEX,
         "f369f4b39ee7913975fc104a9f3b4e854ec88de51ff33964b9db8440ad6e248b8d2494d24cae73be46",
+    ),
+}
+
+# FXS1 `foxtrot encrypt` outputs (header + one final segment) from STREAMING_SPEC.md.
+FXS1_FIXTURES = {
+    "chacha8": (
+        NONCE12_HEX,
+        "465853310000010000a5a89a9115e9639dbb0ffb96a63ed5bf865079f10e76af73"
+        "71c7a52442ca2363433ed3266a62442abe",
+    ),
+    "chacha12": (
+        NONCE12_HEX,
+        "465853310100010000cf97beb03cdd2958c7c4243c46b4e5f7b3215295d4cb47ab0"
+        "2503996c3e65de25b01235bffd5631050",
+    ),
+    "chacha20": (
+        NONCE12_HEX,
+        "465853310200010000231ba5c592d842d21d45a820475335c03b02e2026e86df4f6"
+        "20be7bd1d260fd70b991543b30845c5f3",
+    ),
+    "xchacha20": (
+        NONCE24_HEX,
+        "465853310300010000231ba5c592d842d21d45a820475335c03b02e2026e86df4f6"
+        "299cd618d08c1ff5a10f88a24e7947cdb",
     ),
 }
 
@@ -84,7 +109,7 @@ class TestCrossPortCLIInProcess(unittest.TestCase):
         return rc, out.buffer.getvalue()
 
     def test_encrypt_chacha20_fixture(self):
-        _, _, want_hex = ENCRYPT_FIXTURES["chacha20"]
+        _, want_hex = FXS1_FIXTURES["chacha20"]
         rc, out = self._run_foxtrot(
             [
                 "encrypt",
@@ -103,7 +128,7 @@ class TestCrossPortCLIInProcess(unittest.TestCase):
         self.assertEqual(out.hex(), want_hex)
 
     def test_decrypt_recovers_plaintext(self):
-        _, _, want_hex = ENCRYPT_FIXTURES["chacha20"]
+        _, want_hex = FXS1_FIXTURES["chacha20"]
         rc, out = self._run_foxtrot(
             [
                 "decrypt",
@@ -131,7 +156,7 @@ class TestCrossPortCLISubprocess(unittest.TestCase):
 
     def test_foxtrot_encrypt_all_fixtures(self):
         env = self._env()
-        for name, (_, nonce_hex, want_hex) in ENCRYPT_FIXTURES.items():
+        for name, (nonce_hex, want_hex) in FXS1_FIXTURES.items():
             proc = subprocess.run(
                 [
                     sys.executable,

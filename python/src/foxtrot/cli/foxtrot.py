@@ -1,30 +1,41 @@
-"""The foxtrot CLI: ChaCha-Poly1305 authenticated encryption over files or stdio.
-It supports the ChaCha8/12/20-Poly1305 and XChaCha20-Poly1305 variants via
---variant, using only the standard library plus the foxtrot package.
+"""The foxtrot CLI: ChaCha-Poly1305 authenticated encryption over files or stdio,
+using the FXS1 chunked streaming format. It supports the ChaCha8/12/20-Poly1305 and
+XChaCha20-Poly1305 variants via --variant, using only the standard library plus the
+foxtrot package.
 
-The on-disk layout is the standard combined-AEAD framing: encrypt writes the
-ciphertext followed by the 16-byte tag, and decrypt expects the same. The Rust, Go,
-and TypeScript foxtrot CLIs use the identical layout and variants, so their outputs
-decrypt across all ports.
+The on-disk layout is FXS1 (a 9-byte header then authenticated chunks); see the
+foxtrot.stream module. Both directions run in constant memory and work on pipes:
+encrypt writes the header then each chunk's ct || tag as it is sealed, and decrypt
+verifies each chunk before releasing its plaintext. The Rust, Go, and TypeScript
+foxtrot CLIs use the identical format and variants, so their outputs decrypt across
+all ports.
 """
 
 from __future__ import annotations
 
+import os
 import sys
 
-from .. import chacha20poly1305 as aead
 from ..chacha20poly1305 import AuthError, NonceSizeError, Variant
+from ..stream import (
+    CHUNK_SIZE,
+    HEADER_LEN,
+    MalformedStreamError,
+    StreamDecryptor,
+    StreamEncryptor,
+)
+from ..chacha20poly1305 import TAG_SIZE
 
 VERSION = "0.1.0"
 
-USAGE = """foxtrot - ChaCha-Poly1305 authenticated encryption (RFC 8439 + variants)
+USAGE = """foxtrot - ChaCha-Poly1305 authenticated encryption (FXS1 streaming format)
 
 USAGE:
     foxtrot <encrypt|decrypt> --key <hex> --nonce <hex> [--variant <name>] [--aad <hex>] [--in <path>] [--out <path>]
 
 ARGS:
-    encrypt    input is plaintext; output is ciphertext followed by the 16-byte tag
-    decrypt    input is ciphertext followed by the 16-byte tag; output is plaintext
+    encrypt    input is plaintext; output is an FXS1 stream (header + authenticated chunks)
+    decrypt    input is an FXS1 stream; output is the recovered plaintext
 
 OPTIONS:
     --key <hex>       32-byte key, hex-encoded (64 hex chars)         [required]
@@ -43,7 +54,10 @@ VARIANTS:
     chacha12    reduced-round speed variant; nonstandard, no official vectors
     chacha8     reduced-round speed variant; nonstandard, no official vectors
 
-A key and nonce must never be reused together for two different messages."""
+The output is the FXS1 chunked streaming format: a 9-byte header followed by
+64 KiB plaintext chunks, each authenticated. Large files encrypt and decrypt in
+constant memory, on pipes, with each chunk verified before its plaintext is
+released. A key and nonce must never be reused together for two different messages."""
 
 _VARIANTS = {
     "": Variant.CHACHA20_POLY1305,
@@ -53,9 +67,18 @@ _VARIANTS = {
     "xchacha20": Variant.XCHACHA20_POLY1305,
 }
 
+# Read plaintext in CHUNK_SIZE blocks so the encryptor seals one chunk per read.
+_READ_SIZE = CHUNK_SIZE
+# A full ciphertext segment on disk is one chunk plus its 16-byte tag.
+_SEGMENT_SIZE = CHUNK_SIZE + TAG_SIZE
+
 
 class _CliError(Exception):
     pass
+
+
+class _AuthFailure(Exception):
+    """Internal signal: a chunk failed authentication during decrypt."""
 
 
 def _unhex(s: str) -> bytes:
@@ -77,26 +100,129 @@ def _parse_variant(name: str) -> Variant:
         )
 
 
-def _read_input(path: str) -> bytes:
+def _open_reader(path: str):
     if not path:
-        return sys.stdin.buffer.read()
+        return sys.stdin.buffer, False
     try:
-        with open(path, "rb") as f:
-            return f.read()
+        return open(path, "rb"), True
     except OSError as e:
         raise _CliError(f"reading {path}: {e.strerror or e}")
 
 
-def _write_output(path: str, data: bytes) -> None:
+def _open_writer(path: str):
     if not path:
-        sys.stdout.buffer.write(data)
-        sys.stdout.buffer.flush()
-        return
+        return sys.stdout.buffer, False
     try:
-        with open(path, "wb") as f:
-            f.write(data)
+        return open(path, "wb"), True
     except OSError as e:
         raise _CliError(f"writing {path}: {e.strerror or e}")
+
+
+def _read_fill(reader, size: int) -> bytes:
+    """Read up to ``size`` bytes, looping until ``size`` is filled or EOF. A pipe
+    can return short reads, so a single ``read`` is not enough."""
+    chunks = []
+    remaining = size
+    while remaining > 0:
+        block = reader.read(remaining)
+        if not block:
+            break
+        chunks.append(block)
+        remaining -= len(block)
+    return b"".join(chunks)
+
+
+def _do_encrypt(variant, key, nonce, aad, in_path, out_path) -> None:
+    """Write the header, read plaintext one chunk at a time, seal each chunk, and
+    write ct || tag as it comes. Constant memory; works on pipes."""
+    try:
+        enc = StreamEncryptor(variant, key, nonce, aad)
+    except NonceSizeError:
+        raise _nonce_error(variant)
+
+    reader, close_reader = _open_reader(in_path)
+    writer, close_writer = _open_writer(out_path)
+    try:
+        writer.write(enc.header)
+        while True:
+            data = _read_fill(reader, _READ_SIZE)
+            if not data:
+                break
+            out = enc.update(data)
+            if out:
+                writer.write(out)
+            if len(data) < _READ_SIZE:
+                break
+        writer.write(enc.finalize())
+        writer.flush()
+    finally:
+        if close_reader:
+            reader.close()
+        if close_writer:
+            writer.close()
+
+
+def _do_decrypt(variant, key, nonce, aad, in_path, out_path) -> None:
+    """Read the 9-byte header, build the decryptor, then read segments of
+    CHUNK_SIZE + TAG_SIZE bytes with one-segment look-ahead to mark the last.
+    Verify each chunk before writing it. On auth failure, delete any --out file and
+    fail. Constant memory; works on pipes."""
+    reader, close_reader = _open_reader(in_path)
+    writer = None
+    close_writer = False
+    try:
+        header = _read_fill(reader, HEADER_LEN)
+        if len(header) < HEADER_LEN:
+            raise _CliError("input is too short to contain an FXS1 header")
+
+        try:
+            dec = StreamDecryptor(variant, key, nonce, header, aad)
+        except MalformedStreamError:
+            raise _CliError("input is not a valid FXS1 stream")
+        except NonceSizeError:
+            raise _nonce_error(variant)
+
+        writer, close_writer = _open_writer(out_path)
+
+        # One-segment look-ahead: hold a segment until we know whether more bytes
+        # follow. A segment is the last iff the read after it yields nothing.
+        current = _read_fill(reader, _SEGMENT_SIZE)
+        while True:
+            nxt = _read_fill(reader, _SEGMENT_SIZE)
+            is_last = len(nxt) == 0
+            try:
+                pt = dec.decrypt_chunk(current, is_last)
+            except (AuthError, MalformedStreamError):
+                raise _AuthFailure()
+            writer.write(pt)
+            if is_last:
+                break
+            current = nxt
+        writer.flush()
+    except _AuthFailure:
+        # Verify-before-emit failed: nothing further is written. Close the writer
+        # and remove a partial --out file before reporting.
+        if writer is not None and close_writer:
+            writer.close()
+            close_writer = False
+        if out_path:
+            try:
+                os.remove(out_path)
+            except OSError:
+                pass
+        raise _CliError("authentication failed")
+    finally:
+        if close_reader:
+            reader.close()
+        if writer is not None and close_writer:
+            writer.close()
+
+
+def _nonce_error(variant: Variant) -> _CliError:
+    n = variant.nonce_size()
+    return _CliError(
+        f"--nonce must be {n} bytes ({n * 2} hex chars) for this variant"
+    )
 
 
 def _run(args: list[str]) -> None:
@@ -171,30 +297,14 @@ def _run(args: list[str]) -> None:
         except ValueError as e:
             raise _CliError(f"aad: {e}")
 
-    data = _read_input(in_path)
-
     try:
         if encrypting:
-            ct, tag = aead.seal(variant, key, nonce, aad, data)
-            output = ct + tag
+            _do_encrypt(variant, bytes(key), nonce, aad, in_path, out_path)
         else:
-            if len(data) < aead.TAG_SIZE:
-                raise _CliError("input is too short to contain a tag")
-            ct = data[: len(data) - aead.TAG_SIZE]
-            tag = data[len(data) - aead.TAG_SIZE :]
-            output = aead.open(variant, key, nonce, aad, ct, tag)
-    except NonceSizeError:
-        n = variant.nonce_size()
-        raise _CliError(
-            f"--nonce must be {n} bytes ({n * 2} hex chars) for this variant"
-        )
-    except AuthError:
-        raise _CliError("authentication failed")
+            _do_decrypt(variant, bytes(key), nonce, aad, in_path, out_path)
     finally:
         # Best-effort wipe of the key buffer we own (see README on limitations).
         _wipe(key)
-
-    _write_output(out_path, output)
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -10,6 +10,14 @@ is the master table.
 
 ### Changed
 
+- The `foxtrot` CLI (`src/cli/foxtrot.ts`) now reads and writes the FXS1 chunked
+  streaming format instead of the bare `ciphertext || tag` layout. Both directions
+  stream in 64 KiB chunks over file descriptors (constant memory, works on pipes):
+  `encrypt` writes the 9-byte header then each chunk's `ct || tag`; `decrypt` uses
+  one-segment look-ahead, verifies each chunk before releasing its plaintext, and
+  on authentication failure deletes any `--out` file and exits 1 with
+  `foxtrot: authentication failed`. The one-shot `seal`/`open` and the in-place
+  forms are unchanged and stay pinned to the RFC vectors. `signet` is unchanged.
 - The `foxtrot` and `signet` CLIs now overwrite their decoded key buffer
   (`Uint8Array.fill(0)`) after use. This is best-effort defense in depth, not a
   guarantee: V8 may have copied the bytes, the `--key` string cannot be wiped, and
@@ -17,6 +25,14 @@ is the master table.
 
 ### Added
 
+- The FXS1 chunked streaming format (`src/stream.ts`): `StreamEncryptor` (header
+  via the `header` property, `update`/`finalize`) and `StreamDecryptor`
+  (`decryptChunk`), built on the existing one-shot `seal`/`open` per chunk, plus
+  `encodeHeader`/`decodeHeader`, the `MAGIC`/`CHUNK_SIZE`/`HEADER_LEN` constants,
+  and a `MalformedStreamError`. A per-file subkey is derived with `hchacha20`, so
+  per-chunk nonces are a pure counter; xchacha20's per-chunk primitive is 20-round
+  chacha20 (its extended nonce is spent on the subkey step). Verified by
+  `src/stream.test.ts`, including the cross-port FXS1 fixtures.
 - The `@foxtrot/ts` package: from-scratch ChaCha20 (`src/chacha.ts`), Poly1305
   (`src/poly1305.ts`), and the ChaCha20-Poly1305 AEAD (`src/chacha20poly1305.ts`),
   verified against the RFC 8439 test vectors (`src/aead.test.ts`, vitest). Runs in

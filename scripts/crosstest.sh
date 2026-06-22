@@ -94,20 +94,37 @@ run_tool() {
   esac
 }
 
+# The committed FXS1 known-answer for MSG under KEY/AAD (from the Rust reference).
+# Every port's `encrypt` must reproduce these byte-for-byte (FXS1 is deterministic:
+# no random nonce, the user key+nonce drive everything).
+fixture_for() {
+  case "$1" in
+    chacha8)   echo "465853310000010000a5a89a9115e9639dbb0ffb96a63ed5bf865079f10e76af7371c7a52442ca2363433ed3266a62442abe" ;;
+    chacha12)  echo "465853310100010000cf97beb03cdd2958c7c4243c46b4e5f7b3215295d4cb47ab02503996c3e65de25b01235bffd5631050" ;;
+    chacha20)  echo "465853310200010000231ba5c592d842d21d45a820475335c03b02e2026e86df4f620be7bd1d260fd70b991543b30845c5f3" ;;
+    xchacha20) echo "465853310300010000231ba5c592d842d21d45a820475335c03b02e2026e86df4f6299cd618d08c1ff5a10f88a24e7947cdb" ;;
+  esac
+}
+
 build
 
-# --- AEAD matrix: every port encrypts each variant; every port decrypts each blob ---
+# --- AEAD matrix: every port encrypts each variant (must be byte-identical and match
+#     the committed FXS1 fixture); every port decrypts every other port's blob. ---
 
 note ""
-note "AEAD cross-decrypt matrix (encrypt x decrypt x variant):"
+note "FXS1 AEAD matrix (deterministic bytes + fixture KAT + encrypt x decrypt x variant):"
 for variant in chacha8 chacha12 chacha20 xchacha20; do
   if [ "$variant" = xchacha20 ]; then nonce="$N24"; else nonce="$N12"; fi
+  want="$(fixture_for "$variant")"
   for enc in $PORTS; do
     blob="$WORK/ct.$variant.$enc"
     if ! run_tool foxtrot "$enc" encrypt --key "$KEY" --nonce "$nonce" --variant "$variant" --aad "$AAD" --in "$WORK/msg" > "$blob" 2>"$WORK/err"; then
       bad "$variant: $enc encrypt failed: $(cat "$WORK/err")"
       continue
     fi
+    # Deterministic-bytes + fixture KAT: this port's output must equal the committed hex.
+    got="$(xxd -p "$blob" | tr -d '\n')"
+    if [ "$got" = "$want" ]; then ok; else bad "$variant: $enc FXS1 bytes != fixture (got $got)"; fi
   done
   for enc in $PORTS; do
     blob="$WORK/ct.$variant.$enc"
@@ -124,13 +141,40 @@ for variant in chacha8 chacha12 chacha20 xchacha20; do
   note "  $variant: done"
 done
 
-# --- a tampered byte must be rejected by every port (use the rust chacha20 blob) ---
+# --- multi-chunk large file: deterministic across ports, cross-decrypts. Exercises
+#     the chunk boundary (>4 * 64 KiB chunks + a ragged tail). ---
+note ""
+note "Large multi-chunk file (300000 bytes, chacha20 + xchacha20):"
+yes "foxtrot-stream-test-line" | head -c 300000 > "$WORK/big" 2>/dev/null
+bigsum="$(shasum -a256 < "$WORK/big")"
+for variant in chacha20 xchacha20; do
+  if [ "$variant" = xchacha20 ]; then nonce="$N24"; else nonce="$N12"; fi
+  refblob="$WORK/big.$variant.ref"; ref=""
+  for enc in $PORTS; do
+    blob="$WORK/big.$variant.$enc"
+    if ! run_tool foxtrot "$enc" encrypt --key "$KEY" --nonce "$nonce" --variant "$variant" --aad "$AAD" --in "$WORK/big" > "$blob" 2>"$WORK/err"; then
+      bad "big $variant: $enc encrypt failed: $(cat "$WORK/err")"; continue
+    fi
+    if [ -z "$ref" ]; then ref="$blob"; cp "$blob" "$refblob"; ok
+    elif cmp -s "$blob" "$refblob"; then ok
+    else bad "big $variant: $enc output differs from $( echo $PORTS | awk '{print $1}' ) (not deterministic)"; fi
+  done
+  # every port decrypts the reference large blob and recovers the original
+  for dec in $PORTS; do
+    if run_tool foxtrot "$dec" decrypt --key "$KEY" --nonce "$nonce" --variant "$variant" --aad "$AAD" --in "$refblob" > "$WORK/big.out" 2>"$WORK/err" \
+       && [ "$(shasum -a256 < "$WORK/big.out")" = "$bigsum" ]; then ok
+    else bad "big $variant: $dec failed to decrypt the reference blob ($(cat "$WORK/err"))"; fi
+  done
+  note "  $variant: done"
+done
+
+# --- a tampered chunk byte must be rejected by every port (flip a ciphertext byte,
+#     offset 12: past the 9-byte header, inside chunk 0). ---
 note ""
 note "Tamper rejection:"
 tampered="$WORK/tampered"
 cp "$WORK/ct.chacha20.${PORTS%% *}" "$tampered" 2>/dev/null || cp "$WORK"/ct.chacha20.* "$tampered"
-# flip the first byte
-printf '%b' "$(printf '\\x%02x' $(( $(od -An -tu1 -N1 "$tampered") ^ 1 )))" | dd of="$tampered" bs=1 count=1 conv=notrunc 2>/dev/null
+printf '%b' "$(printf '\\x%02x' $(( $(dd if="$tampered" bs=1 skip=12 count=1 2>/dev/null | od -An -tu1) ^ 1 )))" | dd of="$tampered" bs=1 seek=12 count=1 conv=notrunc 2>/dev/null
 for dec in $PORTS; do
   if run_tool foxtrot "$dec" decrypt --key "$KEY" --nonce "$N12" --variant chacha20 --aad "$AAD" --in "$tampered" >/dev/null 2>&1; then
     bad "tamper: $dec accepted a flipped ciphertext byte"

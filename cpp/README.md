@@ -13,11 +13,12 @@ For production use, prefer an audited library.
 ## Layout
 
 - `include/foxtrot/` — the public headers: `chacha.hpp`, `poly1305.hpp`,
-  `chacha20poly1305.hpp`.
+  `chacha20poly1305.hpp`, `stream.hpp`.
 - `src/chacha.cpp` — the ChaCha stream cipher (8/12/20 rounds) and HChaCha20.
 - `src/poly1305.cpp` — the Poly1305 one-time MAC (five 26-bit limbs).
 - `src/chacha20poly1305.cpp` — the AEAD: the four variants, the RFC framing, and the
   constant-time tag compare.
+- `src/stream.cpp` — the FXS1 chunked streaming format on top of the AEAD.
 - `src/cli_foxtrot.cpp`, `src/cli_signet.cpp` — the two CLIs.
 - `tests/test.cpp` — the test runner (a custom assert-based harness).
 
@@ -67,10 +68,14 @@ length is `Error::NonceSize` and a failed authentication on open is `Error::Open
 foxtrot <encrypt|decrypt> --key <hex> --nonce <hex> [--variant <name>] [--aad <hex>] [--in <path>] [--out <path>]
 ```
 
-`--variant` is `chacha8|chacha12|chacha20|xchacha20` (default `chacha20`). `encrypt`
-writes the ciphertext followed by the 16-byte tag; `decrypt` expects the same. This
-framing is identical across every port, so any port's output decrypts with any other
-port's CLI.
+`--variant` is `chacha8|chacha12|chacha20|xchacha20` (default `chacha20`). The CLI
+reads and writes the FXS1 chunked streaming format (see below), not the bare
+`ciphertext || tag` layout. Both directions run in constant memory and work on pipes:
+`encrypt` writes the header then each authenticated chunk as it is sealed, and
+`decrypt` verifies each chunk before releasing its plaintext. On authentication
+failure `decrypt` removes any `--out` file and exits 1 with `foxtrot: authentication
+failed`. The FXS1 format is identical across every port, so any port's output decrypts
+with any other port's CLI.
 
 `signet` is the Poly1305 one-time MAC tool:
 
@@ -85,6 +90,29 @@ AEAD, which derives a fresh one-time key per message.
 
 Both binaries accept `-h`/`--help` and `--version` (`0.1.0`). Errors go to stderr
 prefixed `foxtrot: ` / `signet: ` with exit code 1.
+
+## The FXS1 streaming format
+
+`foxtrot::stream` frames the one-shot AEAD into FXS1, the STREAM construction (as used
+by age and libsodium's secretstream), so arbitrarily large inputs encrypt and decrypt
+in constant memory, on pipes, with each chunk authenticated before its plaintext is
+released. A file is `header || segment_0 || ... || segment_last`:
+
+- The 9-byte header is `"FXS1" || variant (1 byte) || chunkSize (u32 BE)`, with
+  chunkSize 65536. Decoders read the chunk size from the header (`decode_header`).
+- A per-file subkey is derived as `hchacha20(key, H)`, where `H` is `nonce[0..16]` for
+  XChaCha20 and `nonce || 0x00000000` otherwise, so per-chunk nonces are a pure
+  counter with no reuse risk.
+- Each segment is one ordinary `seal`/`open` message over the subkey (the unchanged
+  per-chunk primitive, still pinned to the RFC vectors), with XChaCha20 mapping to
+  ChaCha20 for the chunk. The 12-byte nonce is `counter (11 bytes BE) || lastFlag`,
+  and segment 0 binds `header || userAad` as its AAD. On disk a segment is
+  `ciphertext || 16-byte tag`. Truncation, reordering, and tampering change a nonce or
+  drop the last-flag and so fail a tag.
+
+The library API is `encode_header`/`decode_header`, `StreamEncryptor`
+(`header`/`update`/`finalize`), and `StreamDecryptor` (`decrypt_chunk`). A bad header,
+variant mismatch, or truncated segment is `Error::MalformedStream`.
 
 ## Secret-memory hygiene
 

@@ -1,29 +1,33 @@
-//! foxtrot CLI: ChaCha-Poly1305 authenticated encryption over files or stdio.
-//! Supports the ChaCha8/12/20-Poly1305 and XChaCha20-Poly1305 variants via
-//! `--variant`. Dependency-free; argument parsing and hex are done by hand.
+//! foxtrot CLI: ChaCha-Poly1305 authenticated encryption over files or stdio,
+//! using the FXS1 chunked streaming format. Supports the ChaCha8/12/20-Poly1305
+//! and XChaCha20-Poly1305 variants via `--variant`. Dependency-free; argument
+//! parsing and hex are done by hand.
 //!
-//! The on-disk layout is the standard combined-AEAD framing: `encrypt` writes the
-//! ciphertext followed by the 16-byte tag, and `decrypt` expects the same. The Go
-//! and TypeScript foxtrot CLIs use the identical layout and variants, so their
+//! The on-disk layout is FXS1 (a 9-byte header then authenticated chunks); see the
+//! `foxtrot::stream` module. Both directions run in constant memory and work on
+//! pipes: `encrypt` writes the header then each chunk's `ct || tag` as it is
+//! sealed, and `decrypt` verifies each chunk before releasing its plaintext. The Go
+//! and TypeScript foxtrot CLIs use the identical format and variants, so their
 //! outputs decrypt across all three.
 
-use std::fs;
-use std::io::{self, Read, Write};
+use std::fs::{self, File};
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::process::ExitCode;
 
-use foxtrot::chacha20poly1305::{open, seal, Error, Variant, TAG_LEN};
+use foxtrot::chacha20poly1305::{Error, Variant, TAG_LEN};
+use foxtrot::stream::{decode_header, StreamDecryptor, StreamEncryptor, CHUNK_SIZE, HEADER_LEN};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const USAGE: &str = "\
-foxtrot - ChaCha-Poly1305 authenticated encryption (RFC 8439 + variants)
+foxtrot - ChaCha-Poly1305 authenticated encryption (FXS1 streaming format)
 
 USAGE:
     foxtrot <encrypt|decrypt> --key <hex> --nonce <hex> [--variant <name>] [--aad <hex>] [--in <path>] [--out <path>]
 
 ARGS:
-    encrypt    input is plaintext; output is ciphertext followed by the 16-byte tag
-    decrypt    input is ciphertext followed by the 16-byte tag; output is plaintext
+    encrypt    input is plaintext; output is an FXS1 stream (header + authenticated chunks)
+    decrypt    input is an FXS1 stream; output is the recovered plaintext
 
 OPTIONS:
     --key <hex>       32-byte key, hex-encoded (64 hex chars)         [required]
@@ -42,7 +46,10 @@ VARIANTS:
     chacha12    reduced-round speed variant; nonstandard, no official vectors
     chacha8     reduced-round speed variant; nonstandard, no official vectors
 
-A key and nonce must never be reused together for two different messages.";
+The output is the FXS1 chunked streaming format: a 9-byte header followed by
+64 KiB plaintext chunks, each authenticated. Large files encrypt and decrypt in
+constant memory, on pipes, with each chunk verified before its plaintext is
+released. A key and nonce must never be reused together for two different messages.";
 
 fn main() -> ExitCode {
     match run() {
@@ -107,28 +114,164 @@ fn run() -> Result<(), String> {
         None => Vec::new(),
     };
 
-    let input = read_input(in_path.as_deref())?;
-
-    if !encrypting && input.len() < TAG_LEN {
-        wipe(&mut key);
-        return Err("input is too short to contain a tag".into());
-    }
-
     let result = if encrypting {
-        seal(variant, &key, &nonce, &aad, &input).map(|(mut ct, tag)| {
-            ct.extend_from_slice(&tag);
-            ct
-        })
+        do_encrypt(variant, &key, &nonce, &aad, in_path.as_deref(), out_path.as_deref())
     } else {
-        let (ct, tag) = input.split_at(input.len() - TAG_LEN);
-        open(variant, &key, &nonce, &aad, ct, tag)
+        do_decrypt(variant, &key, &nonce, &aad, in_path.as_deref(), out_path.as_deref())
     };
 
     // The 32-byte key buffer has served its purpose; wipe it before returning.
     wipe(&mut key);
+    result
+}
 
-    let output = result.map_err(|e| aead_err(e, variant))?;
-    write_output(out_path.as_deref(), &output)
+/// A readable input: a file or stdin.
+fn open_reader(path: Option<&str>) -> Result<Box<dyn Read>, String> {
+    match path {
+        Some(p) => {
+            let f = File::open(p).map_err(|e| format!("reading {p}: {e}"))?;
+            Ok(Box::new(BufReader::new(f)))
+        }
+        None => Ok(Box::new(BufReader::new(io::stdin()))),
+    }
+}
+
+/// A writable output: a file or stdout.
+fn open_writer(path: Option<&str>) -> Result<Box<dyn Write>, String> {
+    match path {
+        Some(p) => {
+            let f = File::create(p).map_err(|e| format!("writing {p}: {e}"))?;
+            Ok(Box::new(BufWriter::new(f)))
+        }
+        None => Ok(Box::new(BufWriter::new(io::stdout()))),
+    }
+}
+
+/// Read exactly `buf.len()` bytes, or fewer at EOF. Returns the number filled.
+fn read_fill(reader: &mut dyn Read, buf: &mut [u8]) -> io::Result<usize> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        match reader.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(filled)
+}
+
+/// Encrypt: write the header, read `CHUNK_SIZE` plaintext at a time, seal each
+/// chunk, and write `ct || tag` as it comes. Constant memory.
+fn do_encrypt(
+    variant: Variant,
+    key: &[u8; 32],
+    nonce: &[u8],
+    aad: &[u8],
+    in_path: Option<&str>,
+    out_path: Option<&str>,
+) -> Result<(), String> {
+    let (mut enc, header) =
+        StreamEncryptor::new(variant, key, nonce, aad).map_err(|e| aead_err(e, variant))?;
+    let mut reader = open_reader(in_path)?;
+    let mut writer = open_writer(out_path)?;
+
+    writer
+        .write_all(&header)
+        .map_err(|e| format!("writing output: {e}"))?;
+
+    // Read one chunk's worth at a time; feed the encryptor and flush whatever full
+    // non-last chunks it emits. The encryptor holds the trailing bytes back so the
+    // final chunk is sealed by finalize().
+    let mut buf = vec![0u8; CHUNK_SIZE as usize];
+    loop {
+        let n = read_fill(reader.as_mut(), &mut buf).map_err(|e| format!("reading input: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        let out = enc.update(&buf[..n]);
+        if !out.is_empty() {
+            writer
+                .write_all(&out)
+                .map_err(|e| format!("writing output: {e}"))?;
+        }
+        if n < buf.len() {
+            break;
+        }
+    }
+    let last = enc.finalize();
+    writer
+        .write_all(&last)
+        .map_err(|e| format!("writing output: {e}"))?;
+    writer.flush().map_err(|e| format!("writing output: {e}"))
+}
+
+/// Decrypt: read the 9-byte header, build the decryptor, then read segments of
+/// `CHUNK_SIZE + TAG_LEN` bytes with one-segment look-ahead to mark the last.
+/// Verify each chunk before writing it. On auth failure, delete any `--out` file
+/// and fail. Constant memory.
+fn do_decrypt(
+    variant: Variant,
+    key: &[u8; 32],
+    nonce: &[u8],
+    aad: &[u8],
+    in_path: Option<&str>,
+    out_path: Option<&str>,
+) -> Result<(), String> {
+    let mut reader = open_reader(in_path)?;
+
+    let mut header = [0u8; HEADER_LEN];
+    let got = read_fill(reader.as_mut(), &mut header).map_err(|e| format!("reading input: {e}"))?;
+    if got < HEADER_LEN {
+        return Err("input is too short to contain an FXS1 header".into());
+    }
+    // Validate the header up front for a clear error before touching the output.
+    decode_header(&header).map_err(|e| aead_err(e, variant))?;
+
+    let mut dec = StreamDecryptor::new(Some(variant), key, nonce, &header, aad)
+        .map_err(|e| aead_err(e, variant))?;
+
+    let mut writer = open_writer(out_path)?;
+    let seg_len = CHUNK_SIZE as usize + TAG_LEN;
+
+    // One-segment look-ahead: hold a segment until we know whether more bytes
+    // follow. A segment is the last iff the read after it yields nothing.
+    let mut current = vec![0u8; seg_len];
+    let mut cur_len = read_fill(reader.as_mut(), &mut current)
+        .map_err(|e| format!("reading input: {e}"))?;
+
+    loop {
+        // Peek at the next segment to decide if `current` is the last.
+        let mut next = vec![0u8; seg_len];
+        let next_len = read_fill(reader.as_mut(), &mut next)
+            .map_err(|e| format!("reading input: {e}"))?;
+        let is_last = next_len == 0;
+
+        match dec.decrypt_chunk(&current[..cur_len], is_last) {
+            Ok(pt) => {
+                if let Err(e) = writer.write_all(&pt) {
+                    return Err(format!("writing output: {e}"));
+                }
+            }
+            Err(_) => {
+                // Verify-before-emit failed: nothing further is written. Drop the
+                // writer (closing any file) and remove a partial --out file.
+                drop(writer);
+                if let Some(p) = out_path {
+                    let _ = fs::remove_file(p);
+                }
+                return Err("authentication failed".into());
+            }
+        }
+
+        if is_last {
+            break;
+        }
+        current = next;
+        cur_len = next_len;
+    }
+
+    writer.flush().map_err(|e| format!("writing output: {e}"))
 }
 
 /// Compiler-resistant zeroing of a byte buffer: volatile per-byte writes plus a
@@ -164,28 +307,7 @@ fn aead_err(e: Error, variant: Variant) -> String {
             let n = variant.nonce_len();
             format!("--nonce must be {n} bytes ({} hex chars) for this variant", n * 2)
         }
-    }
-}
-
-fn read_input(path: Option<&str>) -> Result<Vec<u8>, String> {
-    match path {
-        Some(p) => fs::read(p).map_err(|e| format!("reading {p}: {e}")),
-        None => {
-            let mut buf = Vec::new();
-            io::stdin()
-                .read_to_end(&mut buf)
-                .map_err(|e| format!("reading stdin: {e}"))?;
-            Ok(buf)
-        }
-    }
-}
-
-fn write_output(path: Option<&str>, data: &[u8]) -> Result<(), String> {
-    match path {
-        Some(p) => fs::write(p, data).map_err(|e| format!("writing {p}: {e}")),
-        None => io::stdout()
-            .write_all(data)
-            .map_err(|e| format!("writing stdout: {e}")),
+        Error::MalformedStream => "input is not a valid FXS1 stream".to_string(),
     }
 }
 

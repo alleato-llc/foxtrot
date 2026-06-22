@@ -73,6 +73,10 @@ pub enum Error {
     Auth,
     /// The nonce length does not match the variant (12 bytes, or 24 for XChaCha20).
     BadNonceLength,
+    /// An FXS1 stream is malformed: a bad header (wrong magic, unknown variant, or
+    /// truncated), a segment too short to hold a tag, or more chunks than the
+    /// 11-byte counter can address. Used only by the [`crate::stream`] layer.
+    MalformedStream,
 }
 
 /// Resolve a variant and caller nonce into the inner `(key, 12-byte nonce,

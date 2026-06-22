@@ -4,6 +4,7 @@ const foxtrot = @import("foxtrot");
 const chacha = foxtrot.chacha;
 const poly1305 = foxtrot.poly1305;
 const aead = foxtrot.chacha20poly1305;
+const stream = foxtrot.stream;
 
 // hex decodes a compile-time hex string into a fixed-size byte array.
 fn hex(comptime s: []const u8) [s.len / 2]u8 {
@@ -339,4 +340,272 @@ test "cross-port: four encrypt fixtures and signet tag" {
     const sig_want = hex("83cd6bfd223adbc282d0066c8cc53223");
     const sig = poly1305.mac(&key, pt);
     try testing.expectEqualSlices(u8, &sig_want, &sig);
+}
+
+// ---------------------------------------------------------------------------
+// FXS1 chunked streaming format tests.
+// ---------------------------------------------------------------------------
+
+const stream_key = blk: {
+    break :blk hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+};
+const stream_n12 = [_]u8{0} ** 12;
+const stream_n24 = [_]u8{0} ** 24;
+const stream_aad = [_]u8{ 0xf0, 0xf1, 0xf2, 0xf3 };
+const all_variants = [_]aead.Variant{ .chacha8, .chacha12, .chacha20, .xchacha20 };
+
+fn streamNonce(v: aead.Variant) []const u8 {
+    return if (v == .xchacha20) &stream_n24 else &stream_n12;
+}
+
+// Encrypt `plaintext` end to end in one update, returning the whole FXS1 file (the
+// caller frees it). `step` 0 means feed it all in one update; otherwise feed it in
+// `step`-byte updates (to test update-chunking independence).
+fn streamEncrypt(a: std.mem.Allocator, v: aead.Variant, ad: []const u8, plaintext: []const u8, step: usize) ![]u8 {
+    var ei = try stream.StreamEncryptor.init(a, v, &stream_key, streamNonce(v), ad);
+    var enc = ei.encryptor;
+    defer enc.deinit();
+
+    var file: std.ArrayList(u8) = .empty;
+    errdefer file.deinit(a);
+    try file.appendSlice(a, &ei.header);
+
+    if (step == 0) {
+        const out = try enc.update(plaintext);
+        defer a.free(out);
+        try file.appendSlice(a, out);
+    } else {
+        var off: usize = 0;
+        while (off < plaintext.len) {
+            const end = @min(off + step, plaintext.len);
+            const out = try enc.update(plaintext[off..end]);
+            defer a.free(out);
+            try file.appendSlice(a, out);
+            off = end;
+        }
+    }
+    const last = try enc.finalize();
+    defer a.free(last);
+    try file.appendSlice(a, last);
+    return file.toOwnedSlice(a);
+}
+
+// Decrypt a whole FXS1 file with the same one-segment look-ahead the CLI uses.
+fn streamDecrypt(a: std.mem.Allocator, v: aead.Variant, ad: []const u8, file: []const u8) ![]u8 {
+    const cs: usize = stream.chunk_size;
+    const seg_len = cs + aead.tag_size;
+    const header = file[0..stream.header_len];
+    var body = file[stream.header_len..];
+
+    var dec = try stream.StreamDecryptor.init(a, v, &stream_key, streamNonce(v), header, ad);
+    defer dec.deinit();
+
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(a);
+    while (true) {
+        const take = @min(body.len, seg_len);
+        const segment = body[0..take];
+        const rest = body[take..];
+        const is_last = rest.len == 0;
+        const pt = try dec.decryptChunk(segment, is_last);
+        defer a.free(pt);
+        try out.appendSlice(a, pt);
+        if (is_last) break;
+        body = rest;
+    }
+    return out.toOwnedSlice(a);
+}
+
+// Allocate a deterministic plaintext of length n: byte i = i % 251.
+fn patternAlloc(a: std.mem.Allocator, n: usize) ![]u8 {
+    const p = try a.alloc(u8, n);
+    for (p, 0..) |*b, i| b.* = @intCast(i % 251);
+    return p;
+}
+
+// Stream case 1: the four single-chunk FXS1 known-answers from the spec, and each
+// decrypts back to the plaintext.
+test "stream: FXS1 single-chunk fixtures known-answer" {
+    const a = testing.allocator;
+    const pt = "foxtrot cross-port vector";
+    const Fixture = struct { v: aead.Variant, file: []const u8 };
+    const fixtures = [_]Fixture{
+        .{ .v = .chacha8, .file = "465853310000010000a5a89a9115e9639dbb0ffb96a63ed5bf865079f10e76af7371c7a52442ca2363433ed3266a62442abe" },
+        .{ .v = .chacha12, .file = "465853310100010000cf97beb03cdd2958c7c4243c46b4e5f7b3215295d4cb47ab02503996c3e65de25b01235bffd5631050" },
+        .{ .v = .chacha20, .file = "465853310200010000231ba5c592d842d21d45a820475335c03b02e2026e86df4f620be7bd1d260fd70b991543b30845c5f3" },
+        .{ .v = .xchacha20, .file = "465853310300010000231ba5c592d842d21d45a820475335c03b02e2026e86df4f6299cd618d08c1ff5a10f88a24e7947cdb" },
+    };
+    for (fixtures) |f| {
+        const want = try hexAlloc(a, f.file);
+        defer a.free(want);
+        const got = try streamEncrypt(a, f.v, &stream_aad, pt, 0);
+        defer a.free(got);
+        try testing.expectEqualSlices(u8, want, got);
+        // Re-encrypting is deterministic.
+        const got2 = try streamEncrypt(a, f.v, &stream_aad, pt, 0);
+        defer a.free(got2);
+        try testing.expectEqualSlices(u8, want, got2);
+        // And it decrypts back.
+        const back = try streamDecrypt(a, f.v, &stream_aad, got);
+        defer a.free(back);
+        try testing.expectEqualSlices(u8, pt, back);
+    }
+}
+
+// Stream case 2: header encode/decode round-trip and validation.
+test "stream: header encode/decode and validation" {
+    for (all_variants) |v| {
+        const h = stream.encodeHeader(v);
+        const parsed = try stream.decodeHeader(&h);
+        try testing.expectEqual(v, parsed.variant);
+        try testing.expectEqual(@as(u32, stream.chunk_size), parsed.chunk_size);
+    }
+    // Bad magic, unknown variant byte, short input, zero chunk size.
+    try testing.expectError(stream.Error.MalformedStream, stream.decodeHeader("XXXX\x02\x00\x01\x00\x00"));
+    try testing.expectError(stream.Error.MalformedStream, stream.decodeHeader("FXS1\xff\x00\x01\x00\x00"));
+    try testing.expectError(stream.Error.MalformedStream, stream.decodeHeader("FXS1\x02"));
+    try testing.expectError(stream.Error.MalformedStream, stream.decodeHeader("FXS1\x02\x00\x00\x00\x00"));
+}
+
+// Stream case 3: round-trips across the chunk boundary for several sizes.
+test "stream: multi-chunk round-trips at boundary sizes" {
+    const a = testing.allocator;
+    const cs: usize = stream.chunk_size;
+    const sizes = [_]usize{ cs - 1, cs, cs + 1, 2 * cs, 3 * cs + 123 };
+    for (all_variants) |v| {
+        for (sizes) |n| {
+            const pt = try patternAlloc(a, n);
+            defer a.free(pt);
+            const file = try streamEncrypt(a, v, &stream_aad, pt, 0);
+            defer a.free(file);
+            const back = try streamDecrypt(a, v, &stream_aad, file);
+            defer a.free(back);
+            try testing.expectEqualSlices(u8, pt, back);
+        }
+    }
+}
+
+// Stream case 4: empty plaintext round-trips as one empty final segment.
+test "stream: empty plaintext round-trips" {
+    const a = testing.allocator;
+    for (all_variants) |v| {
+        const file = try streamEncrypt(a, v, &stream_aad, "", 0);
+        defer a.free(file);
+        try testing.expectEqual(stream.header_len + aead.tag_size, file.len);
+        const back = try streamDecrypt(a, v, &stream_aad, file);
+        defer a.free(back);
+        try testing.expectEqual(@as(usize, 0), back.len);
+    }
+}
+
+// Stream: exact multiple of chunkSize has no extra empty trailing segment.
+test "stream: exact multiple has no trailing empty segment" {
+    const a = testing.allocator;
+    const cs: usize = stream.chunk_size;
+    const v: aead.Variant = .chacha20;
+    const pt = try patternAlloc(a, 2 * cs);
+    defer a.free(pt);
+    const file = try streamEncrypt(a, v, &stream_aad, pt, 0);
+    defer a.free(file);
+    // Exactly two segments, each cs + tag.
+    try testing.expectEqual(stream.header_len + 2 * (cs + aead.tag_size), file.len);
+    const back = try streamDecrypt(a, v, &stream_aad, file);
+    defer a.free(back);
+    try testing.expectEqualSlices(u8, pt, back);
+}
+
+// Stream case 5: truncation (dropping the final segment, or chopping a byte) fails.
+test "stream: truncation detected" {
+    const a = testing.allocator;
+    const cs: usize = stream.chunk_size;
+    const v: aead.Variant = .chacha20;
+    const pt = try patternAlloc(a, 2 * cs + 7);
+    defer a.free(pt);
+    const file = try streamEncrypt(a, v, &stream_aad, pt, 0);
+    defer a.free(file);
+    // Drop the final (partial) segment: the now-final full segment has lastFlag=0,
+    // so its tag fails.
+    const truncated = file[0 .. stream.header_len + 2 * (cs + aead.tag_size)];
+    try testing.expectError(stream.Error.AuthFailed, streamDecrypt(a, v, &stream_aad, truncated));
+    // Chop one byte off the end: malformed or auth failure either way.
+    const chopped = file[0 .. file.len - 1];
+    try testing.expect(std.meta.isError(streamDecrypt(a, v, &stream_aad, chopped)));
+}
+
+// Stream case 6: flipping any byte (ciphertext, header, or final tag) fails decrypt.
+test "stream: tamper detected" {
+    const a = testing.allocator;
+    const cs: usize = stream.chunk_size;
+    const v: aead.Variant = .chacha20;
+    const pt = try patternAlloc(a, cs + 50);
+    defer a.free(pt);
+    const file = try streamEncrypt(a, v, &stream_aad, pt, 0);
+    defer a.free(file);
+
+    // Flip a byte in the first segment's ciphertext.
+    {
+        const t = try a.dupe(u8, file);
+        defer a.free(t);
+        t[stream.header_len + 5] ^= 0x01;
+        try testing.expect(std.meta.isError(streamDecrypt(a, v, &stream_aad, t)));
+    }
+    // Flip the header's variant byte -> chunk 0's AAD changes.
+    {
+        const t = try a.dupe(u8, file);
+        defer a.free(t);
+        t[4] ^= 0x01;
+        try testing.expect(std.meta.isError(streamDecrypt(a, v, &stream_aad, t)));
+    }
+    // Flip a byte in the final segment's tag.
+    {
+        const t = try a.dupe(u8, file);
+        defer a.free(t);
+        t[t.len - 1] ^= 0x01;
+        try testing.expectError(stream.Error.AuthFailed, streamDecrypt(a, v, &stream_aad, t));
+    }
+    // Wrong user AAD fails.
+    {
+        try testing.expectError(stream.Error.AuthFailed, streamDecrypt(a, v, &[_]u8{ 0xff, 0xff, 0xff, 0xff }, file));
+    }
+}
+
+// Stream case 7: feeding update() in arbitrary sizes equals one update.
+test "stream: update-chunking independence" {
+    const a = testing.allocator;
+    const cs: usize = stream.chunk_size;
+    const v: aead.Variant = .chacha20;
+    const pt = try patternAlloc(a, 3 * cs + 123);
+    defer a.free(pt);
+    const reference = try streamEncrypt(a, v, &stream_aad, pt, 0);
+    defer a.free(reference);
+
+    const steps = [_]usize{ 1, 7, 1000, cs - 1, cs, cs + 1, 100_000 };
+    for (steps) |step| {
+        const got = try streamEncrypt(a, v, &stream_aad, pt, step);
+        defer a.free(got);
+        try testing.expectEqualSlices(u8, reference, got);
+    }
+}
+
+// Stream: a --variant override that disagrees with the header is rejected.
+test "stream: variant mismatch rejected" {
+    const a = testing.allocator;
+    const file = try streamEncrypt(a, .chacha20, &stream_aad, "x", 0);
+    defer a.free(file);
+    try testing.expectError(stream.Error.MalformedStream, stream.StreamDecryptor.init(a, .chacha8, &stream_key, &stream_n12, file[0..stream.header_len], &stream_aad));
+}
+
+// Stream: a segment too short to hold a tag is malformed.
+test "stream: short segment malformed" {
+    const a = testing.allocator;
+    const h = stream.encodeHeader(.chacha20);
+    var dec = try stream.StreamDecryptor.init(a, null, &stream_key, &stream_n12, &h, &stream_aad);
+    defer dec.deinit();
+    try testing.expectError(stream.Error.MalformedStream, dec.decryptChunk(&[_]u8{0} ** 4, true));
+}
+
+// Stream: wrong nonce length is a typed error, not a panic.
+test "stream: bad nonce length" {
+    const a = testing.allocator;
+    try testing.expectError(stream.Error.BadNonceLength, stream.StreamEncryptor.init(a, .chacha20, &stream_key, &stream_n24, &stream_aad));
 }

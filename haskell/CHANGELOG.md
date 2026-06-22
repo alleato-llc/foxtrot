@@ -9,6 +9,34 @@ file records the Haskell-specific details. Format:
 
 ### Added
 
+- The FXS1 chunked streaming format (`Foxtrot.Stream`): a STREAM construction over
+  the existing one-shot `seal`/`open`, so arbitrarily large inputs encrypt and
+  decrypt in constant memory, on pipes, with each chunk authenticated before its
+  plaintext is released. A file is a 9-byte header (`"FXS1" || variant ||
+  chunkSize`) followed by authenticated segments; a per-file subkey is derived with
+  HChaCha20 so per-chunk nonces are a pure 11-byte counter plus a last-flag byte.
+  The module exposes pure chunk helpers (`encodeHeader`, `decodeHeader`,
+  `deriveSubkey`, `chunkVariant`, `chunkNonce`, `sealChunk`, `openChunk`) and an IO
+  driver (`streamEncrypt`, `streamDecrypt`) over `Handle`s. Added the `directory`
+  dependency (a GHC boot library) so the CLI can delete a partial `--out` file.
+- Streaming tests in the suite: FXS1 header encode/decode and validation; round-trips
+  at sizes around the chunk boundary (chunkSize-1, chunkSize, chunkSize+1,
+  2*chunkSize, 3*chunkSize+123, empty) for every variant; empty and exact-multiple
+  framing; truncation and tamper detection; and the four cross-port FXS1 fixtures
+  reproduced via the pure chunk helpers.
+
+### Changed
+
+- The `foxtrot` CLI now reads and writes the FXS1 streaming format instead of the
+  bare RFC `ciphertext || tag` layout. Both directions stream in constant memory and
+  work on stdin/stdout pipes (binary mode). `decrypt` verifies each chunk before
+  emitting it and, on an authentication or malformed-stream failure, deletes the
+  `--out` file (if any) and exits 1 with `foxtrot: authentication failed`. The
+  library's one-shot `seal`/`open` are unchanged (still pinned to the RFC vectors)
+  and serve as the per-chunk primitive. `signet` is unchanged.
+
+### Added (earlier, initial port)
+
 - Initial Haskell port (Cabal package `foxtrot`, built with GHC): a library plus
   the `foxtrot` and `signet` CLIs, byte-for-byte cross-compatible with the other
   ports. Standard library only (`base` + `bytestring`); no third-party crypto.

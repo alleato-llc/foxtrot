@@ -10,6 +10,21 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- FXS1 chunked streaming format and a `foxtrot::stream` module: a STREAM
+  construction (as in age / libsodium secretstream) layered on the existing one-shot
+  AEAD. A 9-byte header (`"FXS1" || variant || chunkSize u32 BE`, chunkSize = 65536)
+  is followed by per-chunk segments. A per-file subkey is derived with
+  `hchacha20(key, H)` (`H` = the 24-byte XChaCha20 nonce's first 16 bytes, or a
+  12-byte nonce padded with four zero bytes), so per-chunk nonces are a pure counter:
+  `counter (11 bytes BE) || lastFlag (1 byte)`. Each segment is one ordinary
+  `seal`/`open` over the subkey (XChaCha20 maps to ChaCha20 for the chunk primitive);
+  segment 0 authenticates `header || userAad`. `StreamEncryptor` (`new` returning the
+  header, `update`, `finalize`) and `StreamDecryptor` (`new`, `decrypt_chunk` with
+  verify-before-emit) expose the layer; both wipe the subkey on drop. The `Vec`
+  streaming API is `alloc`-gated like `seal`/`open`. An `examples/genfixtures.rs`
+  prints the canonical FXS1 fixture hex per variant.
+- `chacha20poly1305::Error::MalformedStream` for FXS1 header / segment errors (bad
+  magic, unknown variant, truncated header, a segment too short to hold a tag).
 - The `foxtrot` crate: from-scratch ChaCha20 (`chacha`), Poly1305 (`poly1305`), and
   the ChaCha20-Poly1305 AEAD (`chacha20poly1305`), verified against the RFC 8439 test
   vectors. `no_std` via `#![cfg_attr(not(test), no_std)]`; the `*_in_place` AEAD
@@ -53,6 +68,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- The `foxtrot` CLI now reads and writes the FXS1 streaming format instead of the
+  bare `ciphertext || tag` layout. `encrypt` writes the header then each chunk's
+  `ct || tag` as it is sealed; `decrypt` reads the header, then segments with
+  one-segment look-ahead, verifying each chunk before releasing its plaintext, and on
+  auth failure deletes any `--out` file and exits 1 with `foxtrot: authentication
+  failed`. Both directions run in constant memory and work on pipes. Flags, error
+  prefixes, `--version`, and `--help` are unchanged; `signet` is unchanged. The
+  per-chunk crypto is still the unchanged RFC-vector-pinned `seal`/`open` primitive.
 - The AEAD functions now take a `Variant` first argument and a byte-slice nonce, and
   return `Result<_, Error>` (the in-place forms too, since a wrong nonce length is an
   error): `seal(variant, key, nonce, aad, pt)` etc. `seal_in_place`'s tag is now

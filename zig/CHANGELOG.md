@@ -9,6 +9,17 @@ the Zig-specific details. Format: [Keep a Changelog](https://keepachangelog.com/
 
 ### Added
 
+- The FXS1 chunked streaming format (`src/stream.zig`): `StreamEncryptor`
+  (`init` returns the header, `update`, `finalize`), `StreamDecryptor`
+  (`init`, `decryptChunk`), and header `encodeHeader`/`decodeHeader`, layered on the
+  unchanged `seal`/`open` per chunk. A per-file subkey is derived with
+  `chacha.hchacha20`, per-chunk nonces are `counter (11 bytes BE) || lastFlag`, the
+  XChaCha20 variant maps to 20-round ChaCha20 per chunk, and chunk 0 authenticates
+  `header || userAad`. Adds `stream.Error` with `MalformedStream` alongside
+  `AuthFailed`/`BadNonceLength`. The module uses an allocator and is not part of the
+  `freestanding` primitives set. Streaming round-trip, boundary-size, empty,
+  exact-multiple, truncation, tamper, update-chunking-independence, and the four FXS1
+  single-chunk known-answer tests were added; the existing RFC vector tests stay green.
 - The `foxtrot` module (`src/root.zig`): from-scratch ChaCha (8/12/20 rounds plus
   HChaCha20), Poly1305, and the ChaCha-Poly1305 AEAD family, verified against the
   RFC 8439 and `draft-irtf-cfrg-xchacha-03` test vectors. Zig standard library only,
@@ -40,6 +51,16 @@ the Zig-specific details. Format: [Keep a Changelog](https://keepachangelog.com/
 
 ### Changed
 
+- The `foxtrot` CLI now reads and writes the FXS1 chunked streaming format instead of
+  the bare `ciphertext || 16-byte tag` single-message layout. Both directions stream
+  in constant memory and work on pipes: `encrypt` writes the 9-byte header then each
+  chunk's `ct || tag` as it is sealed; `decrypt` reads the header then
+  `chunkSize + 16`-byte segments with one-segment look-ahead to mark the last,
+  verifies each chunk before writing it, and on an authentication failure deletes the
+  `--out` file and exits 1 with `foxtrot: authentication failed`. The flags,
+  `--help`, and `--version` are unchanged, and `signet` is unchanged. The per-chunk
+  primitive is still `seal`/`open`, so the RFC vectors still cover the crypto, and the
+  output is byte-identical to the Rust, Go, and TypeScript foxtrot CLIs.
 - Secret-memory hygiene: the AEAD now `std.crypto.secureZero`s its transient derived
   key material (the one-time Poly1305 key, and for XChaCha20 the HChaCha20 subkey and
   inner nonce) after use; the caller-owned key is untouched. The `foxtrot` and `signet`

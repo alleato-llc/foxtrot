@@ -3,36 +3,45 @@ package com.alleato.foxtrot.cli;
 import com.alleato.foxtrot.AuthenticationException;
 import com.alleato.foxtrot.ChaChaPoly1305;
 import com.alleato.foxtrot.ChaChaPoly1305.Variant;
+import com.alleato.foxtrot.MalformedStreamException;
+import com.alleato.foxtrot.Stream;
+import com.alleato.foxtrot.Stream.StreamDecryptor;
+import com.alleato.foxtrot.Stream.StreamEncryptor;
 
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.IOException;
-import java.io.PrintStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 
 /**
- * ChaCha-Poly1305 authenticated-encryption CLI over files or stdio. Supports the
- * ChaCha8/12/20-Poly1305 and XChaCha20-Poly1305 variants via --variant, using
- * only the standard library plus the foxtrot AEAD.
+ * foxtrot CLI: ChaCha-Poly1305 authenticated encryption over files or stdio, using
+ * the FXS1 chunked streaming format. Supports the ChaCha8/12/20-Poly1305 and
+ * XChaCha20-Poly1305 variants via --variant, using only the standard library plus
+ * the foxtrot library.
  *
- * <p>The on-disk layout is the standard combined-AEAD framing: encrypt writes the
- * ciphertext followed by the 16-byte tag, and decrypt expects the same. The other
- * foxtrot ports use the identical layout and variants, so their outputs decrypt
- * across all ports.
+ * <p>The on-disk layout is FXS1 (a 9-byte header then authenticated chunks). Both
+ * directions run in constant memory and work on pipes: encrypt writes the header
+ * then each chunk's {@code ct || tag} as it is sealed, and decrypt verifies each
+ * chunk before releasing its plaintext. The Go, Rust, and TypeScript foxtrot CLIs
+ * use the identical format and variants, so their outputs decrypt across all ports.
  */
 public final class Foxtrot {
 
     private static final String VERSION = "0.1.0";
 
     private static final String USAGE = """
-        foxtrot - ChaCha-Poly1305 authenticated encryption (RFC 8439 + variants)
+        foxtrot - ChaCha-Poly1305 authenticated encryption (FXS1 streaming format)
 
         USAGE:
             foxtrot <encrypt|decrypt> --key <hex> --nonce <hex> [--variant <name>] [--aad <hex>] [--in <path>] [--out <path>]
 
         ARGS:
-            encrypt    input is plaintext; output is ciphertext followed by the 16-byte tag
-            decrypt    input is ciphertext followed by the 16-byte tag; output is plaintext
+            encrypt    input is plaintext; output is an FXS1 stream (header + authenticated chunks)
+            decrypt    input is an FXS1 stream; output is the recovered plaintext
 
         OPTIONS:
             --key <hex>       32-byte key, hex-encoded (64 hex chars)         [required]
@@ -51,7 +60,10 @@ public final class Foxtrot {
             chacha12    reduced-round speed variant; nonstandard, no official vectors
             chacha8     reduced-round speed variant; nonstandard, no official vectors
 
-        A key and nonce must never be reused together for two different messages.""";
+        The output is the FXS1 chunked streaming format: a 9-byte header followed by
+        64 KiB plaintext chunks, each authenticated. Large files encrypt and decrypt in
+        constant memory, on pipes, with each chunk verified before its plaintext is
+        released. A key and nonce must never be reused together for two different messages.""";
 
     private Foxtrot() {
     }
@@ -121,31 +133,167 @@ public final class Foxtrot {
             byte[] nonce = unhex(nonceHex, "nonce");
             byte[] aad = aadHex == null ? new byte[0] : unhex(aadHex, "aad");
 
-            byte[] input = readInput(inPath);
-
-            byte[] output;
             if (encrypting) {
-                try {
-                    output = ChaChaPoly1305.seal(variant, key, nonce, aad, input);
-                } catch (IllegalArgumentException e) {
-                    throw nonceErr(e, variant);
-                }
+                doEncrypt(variant, key, nonce, aad, inPath, outPath);
             } else {
-                if (input.length < ChaChaPoly1305.TAG_SIZE) {
-                    throw new CliError("input is too short to contain a tag");
-                }
-                try {
-                    output = ChaChaPoly1305.open(variant, key, nonce, aad, input);
-                } catch (AuthenticationException e) {
-                    throw new CliError("authentication failed");
-                } catch (IllegalArgumentException e) {
-                    throw nonceErr(e, variant);
-                }
+                doDecrypt(variant, key, nonce, aad, inPath, outPath);
             }
-
-            writeOutput(outPath, output);
         } finally {
             Arrays.fill(key, (byte) 0);
+        }
+    }
+
+    /**
+     * Encrypt: write the header, read CHUNK_SIZE plaintext at a time, feed the
+     * encryptor, and write each {@code ct || tag} as it comes. Constant memory.
+     */
+    private static void doEncrypt(Variant variant, byte[] key, byte[] nonce, byte[] aad,
+            String inPath, String outPath) throws CliError {
+        StreamEncryptor enc;
+        try {
+            enc = new StreamEncryptor(variant, key, nonce, aad);
+        } catch (IllegalArgumentException e) {
+            throw nonceErr(e, variant);
+        }
+        try (InputStream in = openInput(inPath);
+                OutputStream out = openOutput(outPath)) {
+            out.write(enc.header());
+            byte[] buf = new byte[Stream.CHUNK_SIZE];
+            while (true) {
+                int n = readFill(in, buf);
+                if (n == 0) {
+                    break;
+                }
+                byte[] emitted = enc.update(n == buf.length ? buf : Arrays.copyOf(buf, n));
+                if (emitted.length > 0) {
+                    out.write(emitted);
+                }
+                if (n < buf.length) {
+                    break;
+                }
+            }
+            out.write(enc.finalizeStream());
+            out.flush();
+        } catch (IOException e) {
+            enc.wipe();
+            throw new CliError("io error: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Decrypt: read the 9-byte header, build the decryptor, then read segments of
+     * CHUNK_SIZE + TAG_SIZE bytes with one-segment look-ahead to mark the last.
+     * Verify each chunk before writing it. On auth failure, delete any --out file
+     * and exit 1. Constant memory; works on pipes both ways.
+     */
+    private static void doDecrypt(Variant variant, byte[] key, byte[] nonce, byte[] aad,
+            String inPath, String outPath) throws CliError {
+        int segLen = Stream.CHUNK_SIZE + ChaChaPoly1305.TAG_SIZE;
+        StreamDecryptor dec = null;
+        try (InputStream in = openInput(inPath)) {
+            byte[] header = new byte[Stream.HEADER_LEN];
+            int got = readFill(in, header);
+            if (got < Stream.HEADER_LEN) {
+                throw new CliError("input is too short to contain an FXS1 header");
+            }
+            // Validate the header up front for a clear error before touching output.
+            Stream.decodeHeader(header);
+            try {
+                dec = new StreamDecryptor(variant, key, nonce, header, aad);
+            } catch (IllegalArgumentException e) {
+                throw nonceErr(e, variant);
+            }
+
+            try (OutputStream out = openOutput(outPath)) {
+                // One-segment look-ahead: hold a segment until we know whether more
+                // bytes follow. A segment is the last iff the next read yields zero.
+                byte[] current = new byte[segLen];
+                int curLen = readFill(in, current);
+                while (true) {
+                    byte[] next = new byte[segLen];
+                    int nextLen = readFill(in, next);
+                    boolean isLast = nextLen == 0;
+
+                    byte[] segment = curLen == current.length ? current : Arrays.copyOf(current, curLen);
+                    byte[] pt;
+                    try {
+                        pt = dec.decryptChunk(segment, isLast);
+                    } catch (AuthenticationException | MalformedStreamException e) {
+                        // Verify-before-emit failed: write nothing further, close the
+                        // output, and remove a partial --out file.
+                        out.flush();
+                        throw new AuthFailure();
+                    }
+                    out.write(pt);
+
+                    if (isLast) {
+                        break;
+                    }
+                    current = next;
+                    curLen = nextLen;
+                }
+                out.flush();
+            } catch (AuthFailure e) {
+                if (outPath != null) {
+                    deleteQuietly(outPath);
+                }
+                throw new CliError("authentication failed");
+            }
+        } catch (MalformedStreamException e) {
+            throw new CliError("input is not a valid FXS1 stream");
+        } catch (IOException e) {
+            throw new CliError("io error: " + e.getMessage());
+        } finally {
+            if (dec != null) {
+                dec.wipe();
+            }
+        }
+    }
+
+    /** Marker for an authentication failure inside decrypt, handled at the boundary. */
+    private static final class AuthFailure extends IOException {
+    }
+
+    /** Read until {@code buf} is full or EOF; returns the number of bytes filled. */
+    private static int readFill(InputStream in, byte[] buf) throws IOException {
+        int filled = 0;
+        while (filled < buf.length) {
+            int n = in.read(buf, filled, buf.length - filled);
+            if (n < 0) {
+                break;
+            }
+            filled += n;
+        }
+        return filled;
+    }
+
+    private static InputStream openInput(String path) throws CliError {
+        try {
+            if (path == null) {
+                return new BufferedInputStream(System.in);
+            }
+            return new BufferedInputStream(Files.newInputStream(Path.of(path)));
+        } catch (IOException e) {
+            throw new CliError("reading " + path + ": " + e.getMessage());
+        }
+    }
+
+    private static OutputStream openOutput(String path) throws CliError {
+        try {
+            if (path == null) {
+                return new BufferedOutputStream(System.out);
+            }
+            return new BufferedOutputStream(Files.newOutputStream(Path.of(path)));
+        } catch (IOException e) {
+            throw new CliError("writing " + path + ": " + e.getMessage());
+        }
+    }
+
+    private static void deleteQuietly(String path) {
+        try {
+            Files.deleteIfExists(Path.of(path));
+        } catch (IOException ignored) {
+            // Best-effort cleanup.
         }
     }
 
@@ -193,31 +341,6 @@ public final class Foxtrot {
             out[i] = (byte) ((hi << 4) | lo);
         }
         return out;
-    }
-
-    private static byte[] readInput(String path) throws CliError {
-        try {
-            if (path == null) {
-                return System.in.readAllBytes();
-            }
-            return Files.readAllBytes(Path.of(path));
-        } catch (IOException e) {
-            throw new CliError("reading " + (path == null ? "stdin" : path) + ": " + e.getMessage());
-        }
-    }
-
-    private static void writeOutput(String path, byte[] data) throws CliError {
-        try {
-            if (path == null) {
-                PrintStream out = System.out;
-                out.write(data);
-                out.flush();
-                return;
-            }
-            Files.write(Path.of(path), data);
-        } catch (IOException e) {
-            throw new CliError("writing " + (path == null ? "stdout" : path) + ": " + e.getMessage());
-        }
     }
 
     private static final class CliError extends Exception {

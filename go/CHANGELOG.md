@@ -9,6 +9,15 @@ Go-specific details. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 
 ### Added
 
+- FXS1 chunked streaming format in `chacha20poly1305`: `NewStreamEncryptor`
+  (Update/Finalize) and `NewStreamDecryptor` (DecryptChunk), with `EncodeHeader`/
+  `DecodeHeader`, the `Magic`/`ChunkSize`/`HeaderSize` constants, and a new
+  `ErrMalformedStream`. A file is a 9-byte header (`"FXS1" || variant || chunkSize`)
+  followed by per-chunk AEAD segments over an HChaCha20-derived per-file subkey; each
+  chunk is one ordinary `Seal`/`Open` message with a counter||lastFlag nonce.
+  Arbitrarily large inputs encrypt and decrypt in constant memory, on pipes, with
+  each chunk authenticated before its plaintext is released. The streaming bytes are
+  pinned to the cross-port FXS1 fixtures (`stream_test.go`).
 - Secret-memory hygiene (best-effort, defense in depth): the AEAD now zeroes its
   transient derived key material (the one-time Poly1305 key and the inner/XChaCha20
   subkey) after seal/open, and the `foxtrot`/`signet` CLIs `syscall.Mlock` the decoded
@@ -39,6 +48,14 @@ Go-specific details. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 
 ### Changed
 
+- The `foxtrot` CLI now reads and writes the FXS1 streaming format instead of the
+  bare `ciphertext || tag` layout: `encrypt` writes the header then chunked segments
+  from 64 KiB reads, and `decrypt` reads the header then segments with one-segment
+  look-ahead, verifying each chunk before writing and (on auth failure) deleting the
+  `--out` file and exiting 1 with `foxtrot: authentication failed`. Both directions
+  run in constant memory over stdio or files. The one-shot `Seal`/`Open`, `*InPlace`,
+  and the `crypto/cipher.AEAD` adapter are unchanged and stay the RFC-vector-pinned
+  per-chunk primitive. `signet` is unchanged.
 - The package-level AEAD functions now take a `Variant` first argument and a byte-slice
   nonce: `Seal(variant, key, nonce, aad, pt) ([]byte, [16]byte, error)`,
   `Open(variant, ...)`, `SealInPlace`/`OpenInPlace`. A wrong nonce length returns
