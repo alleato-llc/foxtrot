@@ -10,7 +10,11 @@ demo). Cross-cutting changes live in the [Core CHANGELOG](../CHANGELOG.md);
 ### Added
 
 - A note in the implementations section that every port can decrypt libsodium
-  `crypto_secretstream` files (`--format secretstream`, decrypt-only interop).
+  `crypto_secretstream` files (`--format secretstream`, decrypt-only interop). The
+  note explains it streams chunk-by-chunk in constant memory like libsodium, and
+  that the message chunk size is shared out of band like the key (libsodium
+  hardcodes it; foxtrot defaults `--chunk-size` to 4096), so a mismatch fails
+  authentication rather than misreading.
 
 ### Changed
 

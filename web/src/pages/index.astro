@@ -330,11 +330,15 @@ const cmpRows = [
         port streams encrypt and decrypt in constant memory over the chunked FXS1
         format, so arbitrarily large files work. As one piece of interop, every port
         can also <strong>decrypt</strong> files made by libsodium's
-        <code>crypto_secretstream</code> (<code>--format secretstream</code>, built on
-        the same XChaCha20-Poly1305, verified against the real libsodium); it is
-        decrypt-only and reads no other tool's format. The browser demo runs the Rust
-        core as WebAssembly; the reduced-round variants are pinned only by cross-port
-        agreement, a weaker bar than the standard ones.
+        <code>crypto_secretstream</code> (<code>--format secretstream</code>), built
+        on the same XChaCha20-Poly1305 and verified against the real libsodium. It
+        decrypts chunk-by-chunk in constant memory, exactly as libsodium streams; like
+        the key, the message chunk size is shared out of band (libsodium hardcodes it,
+        foxtrot defaults <code>--chunk-size</code> to 4096), so a mismatch fails
+        authentication rather than misreading. It is decrypt-only and reads no other
+        tool's format. The browser demo runs the Rust core as WebAssembly; the
+        reduced-round variants are pinned only by cross-port agreement, a weaker bar
+        than the standard ones.
       </p>
     </div>
   </section>
