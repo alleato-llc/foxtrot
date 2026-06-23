@@ -14,7 +14,8 @@ demo). Cross-cutting changes live in the [Core CHANGELOG](../CHANGELOG.md);
   the cross-port format change, so demo output again decrypts with `foxtrot decrypt`.
   Copy updated to describe FXS1 and constant-memory streaming; the implementations
   note now says every port streams encrypt and decrypt (the no-KDF axis stays in
-  prose; "in memory rather than streaming" was removed).
+  prose; "in memory rather than streaming" was removed). Streaming is now surfaced
+  in the hero lead and the `foxtrot` tool card, not just the "how it works" section.
 
 - Updated the copy for the full set of nine ports (Rust, Go, C, C++, Zig, Java,
   Python, Haskell, TypeScript): the hero lead, meta description, tool cards, the
