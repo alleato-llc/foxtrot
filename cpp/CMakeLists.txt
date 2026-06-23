@@ -18,6 +18,7 @@ add_library(foxtrot STATIC
   src/poly1305.cpp
   src/chacha20poly1305.cpp
   src/stream.cpp
+  src/secretstream.cpp
   src/secure_wipe.cpp
 )
 target_include_directories(foxtrot PUBLIC include)
@@ -35,4 +36,9 @@ target_include_directories(signet PRIVATE src)
 enable_testing()
 add_executable(foxtrot_test tests/test.cpp)
 target_link_libraries(foxtrot_test PRIVATE foxtrot)
+# The secretstream fixtures live at the repo root (../tests/secretstream from the
+# cpp/ project dir). Pass the absolute directory so the test reads them regardless of
+# the working directory ctest uses.
+target_compile_definitions(foxtrot_test PRIVATE
+  FOXTROT_SECRETSTREAM_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/../tests/secretstream")
 add_test(NAME foxtrot_test COMMAND foxtrot_test)

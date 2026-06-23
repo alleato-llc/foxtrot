@@ -15,6 +15,7 @@ use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::process::ExitCode;
 
 use foxtrot::chacha20poly1305::{Error, Variant, TAG_LEN};
+use foxtrot::secretstream::{SecretStreamPull, A_LEN, HEADER_LEN as SS_HEADER_LEN, TAG_FINAL};
 use foxtrot::stream::{decode_header, StreamDecryptor, StreamEncryptor, CHUNK_SIZE, HEADER_LEN};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -35,10 +36,17 @@ OPTIONS:
                       24 bytes (48 hex chars) for xchacha20           [required]
     --variant <name>  chacha8 | chacha12 | chacha20 | xchacha20       [default: chacha20]
     --aad <hex>       associated data, hex-encoded                    [default: empty]
+    --format <name>   fxs1 (default) | secretstream                   [default: fxs1]
+    --chunk-size <n>  secretstream message size, bytes (decrypt only) [default: 4096]
     --in <path>       input file                                      [default: stdin]
     --out <path>      output file                                     [default: stdout]
     -h, --help        print this help and exit
     --version         print the version and exit
+
+INTEROP:
+    --format secretstream  decrypt a libsodium crypto_secretstream file (decrypt
+                           only; needs --key and the --chunk-size used to encrypt;
+                           --nonce/--variant/--aad do not apply).
 
 VARIANTS:
     chacha20    the standard ChaCha20-Poly1305 (RFC 8439)
@@ -81,7 +89,7 @@ fn run() -> Result<(), String> {
     };
 
     let (mut key_hex, mut nonce_hex, mut aad_hex, mut variant_str) = (None, None, None, None);
-    let (mut in_path, mut out_path) = (None, None);
+    let (mut in_path, mut out_path, mut format_str, mut chunk_str) = (None, None, None, None);
     let mut i = 1;
     while i < args.len() {
         let flag = &args[i];
@@ -96,11 +104,40 @@ fn run() -> Result<(), String> {
             "--nonce" => nonce_hex = Some(value()?),
             "--aad" => aad_hex = Some(value()?),
             "--variant" => variant_str = Some(value()?),
+            "--format" => format_str = Some(value()?),
+            "--chunk-size" => chunk_str = Some(value()?),
             "--in" => in_path = Some(value()?),
             "--out" => out_path = Some(value()?),
             other => return Err(format!("unknown option '{other}'\n\n{USAGE}")),
         }
         i += 1;
+    }
+
+    // The libsodium secretstream interop path: decrypt only, key + chunk size, no
+    // nonce/variant/aad. (See `foxtrot::secretstream`.)
+    if format_str.as_deref() == Some("secretstream") {
+        if encrypting {
+            return Err("--format secretstream is decrypt-only (foxtrot does not produce secretstream files)".into());
+        }
+        let mut key_bytes = unhex(&key_hex.ok_or("--key is required")?)?;
+        let mut key = fixed::<32>(&key_bytes, "key")?;
+        wipe(&mut key_bytes);
+        let chunk = match chunk_str.as_deref() {
+            Some(s) => s
+                .parse::<usize>()
+                .ok()
+                .filter(|&n| n > 0)
+                .ok_or("--chunk-size must be a positive integer")?,
+            None => 4096,
+        };
+        let result = do_decrypt_secretstream(&key, chunk, in_path.as_deref(), out_path.as_deref());
+        wipe(&mut key);
+        return result;
+    }
+    if let Some(other) = format_str.as_deref() {
+        if other != "fxs1" {
+            return Err(format!("unknown --format '{other}' (fxs1|secretstream)"));
+        }
     }
 
     let variant = parse_variant(variant_str.as_deref())?;
@@ -272,6 +309,67 @@ fn do_decrypt(
     }
 
     writer.flush().map_err(|e| format!("writing output: {e}"))
+}
+
+/// Decrypt a libsodium secretstream file (interop). Read the 24-byte header, then
+/// read fixed `chunk + A_LEN` byte messages, verify-and-decrypt each, and stop at
+/// the FINAL tag. The chunk size must match the encrypter; a wrong size fails the
+/// first message's authentication. On auth failure, delete any `--out` file. The
+/// stream is truncated if it ends before a FINAL message.
+fn do_decrypt_secretstream(
+    key: &[u8; 32],
+    chunk: usize,
+    in_path: Option<&str>,
+    out_path: Option<&str>,
+) -> Result<(), String> {
+    let mut reader = open_reader(in_path)?;
+
+    let mut header = [0u8; SS_HEADER_LEN];
+    let got = read_fill(reader.as_mut(), &mut header).map_err(|e| format!("reading input: {e}"))?;
+    if got < SS_HEADER_LEN {
+        return Err("input is too short to contain a secretstream header".into());
+    }
+    let mut pull = SecretStreamPull::new(key, &header).map_err(ss_err)?;
+
+    let mut writer = open_writer(out_path)?;
+    let seg_len = chunk + A_LEN;
+    let mut buf = vec![0u8; seg_len];
+
+    let fail = |writer: Box<dyn Write>, msg: &str| -> String {
+        drop(writer);
+        if let Some(p) = out_path {
+            let _ = fs::remove_file(p);
+        }
+        msg.to_string()
+    };
+
+    loop {
+        let n = read_fill(reader.as_mut(), &mut buf).map_err(|e| format!("reading input: {e}"))?;
+        if n == 0 {
+            // Ran out of input before a FINAL message: truncated stream.
+            return Err(fail(writer, "secretstream is truncated (no final message)"));
+        }
+        let (plaintext, tag) = match pull.pull(&buf[..n], &[]) {
+            Ok(v) => v,
+            Err(_) => return Err(fail(writer, "authentication failed")),
+        };
+        if let Err(e) = writer.write_all(&plaintext) {
+            return Err(format!("writing output: {e}"));
+        }
+        if tag == TAG_FINAL {
+            break;
+        }
+    }
+    writer.flush().map_err(|e| format!("writing output: {e}"))
+}
+
+/// Map a secretstream error to a CLI message.
+fn ss_err(e: Error) -> String {
+    match e {
+        Error::Auth => "authentication failed".to_string(),
+        Error::MalformedStream => "input is not a valid secretstream".to_string(),
+        Error::BadNonceLength => "invalid secretstream header".to_string(),
+    }
 }
 
 /// Compiler-resistant zeroing of a byte buffer: volatile per-byte writes plus a

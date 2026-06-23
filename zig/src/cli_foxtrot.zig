@@ -13,6 +13,7 @@
 const std = @import("std");
 const foxtrot = @import("foxtrot");
 const stream = foxtrot.stream;
+const secretstream = foxtrot.secretstream;
 
 // POSIX mlock/munlock (libc), used best-effort to keep the decoded key buffer out
 // of swap. The foxtrot library module stays libc-free; only this CLI links libc.
@@ -40,10 +41,17 @@ const usage =
     \\                      24 bytes (48 hex chars) for xchacha20           [required]
     \\    --variant <name>  chacha8 | chacha12 | chacha20 | xchacha20       [default: chacha20]
     \\    --aad <hex>       associated data, hex-encoded                    [default: empty]
+    \\    --format <name>   fxs1 (default) | secretstream                   [default: fxs1]
+    \\    --chunk-size <n>  secretstream message size, bytes (decrypt only) [default: 4096]
     \\    --in <path>       input file                                      [default: stdin]
     \\    --out <path>      output file                                     [default: stdout]
     \\    -h, --help        print this help and exit
     \\    --version         print the version and exit
+    \\
+    \\INTEROP:
+    \\    --format secretstream  decrypt a libsodium crypto_secretstream file (decrypt
+    \\                           only; needs --key and the --chunk-size used to encrypt;
+    \\                           --nonce/--variant/--aad do not apply).
     \\
     \\VARIANTS:
     \\    chacha20    the standard ChaCha20-Poly1305 (RFC 8439)
@@ -137,6 +145,8 @@ pub fn main(init: std.process.Init) !void {
     var nonce_hex: ?[]const u8 = null;
     var aad_hex: ?[]const u8 = null;
     var variant_name: []const u8 = "";
+    var format_name: []const u8 = "fxs1";
+    var chunk_str: ?[]const u8 = null;
     var in_path: ?[]const u8 = null;
     var out_path: ?[]const u8 = null;
 
@@ -158,6 +168,10 @@ pub fn main(init: std.process.Init) !void {
             aad_hex = need(&args, &i, flag);
         } else if (std.mem.eql(u8, flag, "--variant")) {
             variant_name = need(&args, &i, flag);
+        } else if (std.mem.eql(u8, flag, "--format")) {
+            format_name = need(&args, &i, flag);
+        } else if (std.mem.eql(u8, flag, "--chunk-size")) {
+            chunk_str = need(&args, &i, flag);
         } else if (std.mem.eql(u8, flag, "--in")) {
             in_path = need(&args, &i, flag);
         } else if (std.mem.eql(u8, flag, "--out")) {
@@ -167,10 +181,13 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
-    const variant = parseVariant(variant_name);
+    // Resolve the output format. secretstream is libsodium interop, decrypt-only.
+    const secretstream_mode = std.mem.eql(u8, format_name, "secretstream");
+    if (!secretstream_mode and !std.mem.eql(u8, format_name, "fxs1")) {
+        fail("unknown --format \"{s}\" (fxs1|secretstream)", .{format_name});
+    }
 
     if (key_hex == null) fail("--key is required", .{});
-    if (nonce_hex == null) fail("--nonce is required", .{});
 
     const key_bytes = unhex(a, key_hex.?) catch fail("key: invalid hex", .{});
     // Wipe the intermediate decoded-hex bytes too, not just the [32]u8 copy.
@@ -188,6 +205,24 @@ pub fn main(init: std.process.Init) !void {
         _ = munlock(&key, key.len);
     }
     @memcpy(key[0..32], key_bytes);
+
+    // The libsodium secretstream interop path: decrypt only, key + chunk size, no
+    // nonce/variant/aad. (See the foxtrot `secretstream` module.)
+    if (secretstream_mode) {
+        if (encrypting) {
+            fail("--format secretstream is decrypt-only (foxtrot does not produce secretstream files)", .{});
+        }
+        const chunk: usize = if (chunk_str) |s|
+            (std.fmt.parseInt(usize, s, 10) catch fail("--chunk-size must be a positive integer", .{}))
+        else
+            4096;
+        if (chunk == 0) fail("--chunk-size must be a positive integer", .{});
+        doDecryptSecretstream(a, io, &key, chunk, in_path, out_path);
+        return;
+    }
+
+    const variant = parseVariant(variant_name);
+    if (nonce_hex == null) fail("--nonce is required", .{});
 
     const nonce = unhex(a, nonce_hex.?) catch fail("nonce: invalid hex", .{});
     defer a.free(nonce);
@@ -374,6 +409,95 @@ fn doDecrypt(
         current = next;
         next = tmp;
         cur_len = next_len;
+    }
+
+    writer.flush() catch fail("writing output", .{});
+    if (out_file) |f| f.close(io);
+}
+
+/// Decrypt a libsodium secretstream file (interop). Read the 24-byte header, then
+/// read fixed `chunk + A_LEN` byte messages, verify-and-decrypt each, and stop at
+/// the FINAL tag. The chunk size must match the encrypter; a wrong size misaligns
+/// the first message and fails its authentication. On auth failure, delete any
+/// --out file and exit 1. The stream is truncated if it ends before a FINAL message.
+fn doDecryptSecretstream(
+    a: std.mem.Allocator,
+    io: std.Io,
+    key: *const [32]u8,
+    chunk: usize,
+    in_path: ?[]const u8,
+    out_path: ?[]const u8,
+) void {
+    // Input reader.
+    var in_file: ?std.Io.File = null;
+    defer if (in_file) |f| f.close(io);
+    var rbuf: [64 * 1024]u8 = undefined;
+    var reader: *std.Io.Reader = undefined;
+    var fr_storage: std.Io.File.Reader = undefined;
+    if (in_path) |p| {
+        const f = std.Io.Dir.cwd().openFile(io, p, .{}) catch fail("reading {s}: cannot open", .{p});
+        in_file = f;
+        fr_storage = f.reader(io, &rbuf);
+        reader = &fr_storage.interface;
+    } else {
+        const f = std.Io.File.stdin();
+        fr_storage = f.reader(io, &rbuf);
+        reader = &fr_storage.interface;
+    }
+
+    var header: [secretstream.HEADER_LEN]u8 = undefined;
+    const got = readFill(reader, &header);
+    if (got < secretstream.HEADER_LEN) fail("input is too short to contain a secretstream header", .{});
+
+    var pull = secretstream.Pull.init(key, &header) catch fail("input is not a valid secretstream", .{});
+    defer pull.deinit();
+
+    // Output writer.
+    var out_file: ?std.Io.File = null;
+    var wbuf: [64 * 1024]u8 = undefined;
+    var fw_storage: std.Io.File.Writer = undefined;
+    var writer: *std.Io.Writer = undefined;
+    if (out_path) |p| {
+        const f = std.Io.Dir.cwd().createFile(io, p, .{}) catch fail("writing {s}: cannot create", .{p});
+        out_file = f;
+        fw_storage = f.writer(io, &wbuf);
+        writer = &fw_storage.interface;
+    } else {
+        const f = std.Io.File.stdout();
+        fw_storage = f.writer(io, &wbuf);
+        writer = &fw_storage.interface;
+    }
+
+    // Helper to delete a partial --out file then exit 1 with a message.
+    const stop = struct {
+        fn run(of: *?std.Io.File, op: ?[]const u8, the_io: std.Io, w: *std.Io.Writer, msg: []const u8) noreturn {
+            w.flush() catch {};
+            if (of.*) |f| {
+                f.close(the_io);
+                of.* = null;
+            }
+            if (op) |p| std.Io.Dir.cwd().deleteFile(the_io, p) catch {};
+            std.debug.print("foxtrot: {s}\n", .{msg});
+            std.process.exit(1);
+        }
+    }.run;
+
+    const ss_seg_len = chunk + secretstream.A_LEN;
+    var buf = a.alloc(u8, ss_seg_len) catch fail("out of memory", .{});
+    defer a.free(buf);
+
+    while (true) {
+        const n = readFill(reader, buf);
+        if (n == 0) {
+            // Ran out of input before a FINAL message: truncated stream.
+            stop(&out_file, out_path, io, writer, "secretstream is truncated (no final message)");
+        }
+        const msg = pull.pull(a, buf[0..n], &.{}) catch {
+            stop(&out_file, out_path, io, writer, "authentication failed");
+        };
+        defer a.free(msg.plaintext);
+        writer.writeAll(msg.plaintext) catch fail("writing output", .{});
+        if (msg.tag == secretstream.TAG_FINAL) break;
     }
 
     writer.flush() catch fail("writing output", .{});

@@ -2,8 +2,10 @@
 // (1-13 in the shared spec) with the committed vectors, plus the four cross-port
 // encrypt CLI fixtures and the signet tag fixture. Prints pass/fail counts and exits
 // non-zero on any failure.
+#include <algorithm>
 #include <array>
 #include <cstdint>
+#include <fstream>
 #include <iostream>
 #include <span>
 #include <string>
@@ -13,6 +15,7 @@
 #include "foxtrot/chacha.hpp"
 #include "foxtrot/chacha20poly1305.hpp"
 #include "foxtrot/poly1305.hpp"
+#include "foxtrot/secretstream.hpp"
 #include "foxtrot/stream.hpp"
 
 namespace {
@@ -620,6 +623,110 @@ void test_stream_fixtures() {
     }
 }
 
+// ---- secretstream (libsodium crypto_secretstream interop, decrypt only) ----
+
+#ifndef FOXTROT_SECRETSTREAM_FIXTURES
+#define FOXTROT_SECRETSTREAM_FIXTURES "../../tests/secretstream"
+#endif
+
+// read_file loads a fixture by name, returning its raw bytes.
+std::vector<std::uint8_t> read_file(const std::string& name) {
+    std::string path = std::string(FOXTROT_SECRETSTREAM_FIXTURES) + "/" + name;
+    std::ifstream f(path, std::ios::binary);
+    std::vector<std::uint8_t> out;
+    if (!f) return out;
+    char c;
+    while (f.get(c)) out.push_back(static_cast<std::uint8_t>(c));
+    return out;
+}
+
+// pull_stream drives a SecretStreamPull over the on-disk fixture using the given
+// chunk size, mirroring the CLI: read the 24-byte header, then fixed chunk + a_len
+// messages, stopping at FINAL. Returns the concatenated plaintext and tag sequence.
+std::expected<std::pair<std::vector<std::uint8_t>, std::vector<std::uint8_t>>,
+              aead::Error>
+pull_stream(const std::array<std::uint8_t, 32>& key,
+            const std::vector<std::uint8_t>& ss, std::size_t chunk) {
+    using namespace foxtrot::secretstream;
+    if (ss.size() < header_len) return std::unexpected(aead::Error::MalformedStream);
+    auto pull = SecretStreamPull::make(
+        key, std::span<const std::uint8_t>(ss.data(), header_len));
+    if (!pull) return std::unexpected(pull.error());
+
+    std::vector<std::uint8_t> plaintext;
+    std::vector<std::uint8_t> tags;
+    std::size_t off = header_len;
+    const std::size_t seg = chunk + a_len;
+    for (;;) {
+        if (off >= ss.size()) return std::unexpected(aead::Error::MalformedStream);
+        std::size_t n = std::min(seg, ss.size() - off);
+        auto out = pull->pull(std::span<const std::uint8_t>(ss.data() + off, n),
+                              std::span<const std::uint8_t>{});
+        if (!out) return std::unexpected(out.error());
+        plaintext.insert(plaintext.end(), out->plaintext.begin(),
+                         out->plaintext.end());
+        tags.push_back(out->tag);
+        off += n;
+        if (out->tag == tag_final) break;
+    }
+    return std::make_pair(plaintext, tags);
+}
+
+void test_secretstream() {
+    using namespace foxtrot::secretstream;
+    auto key = to_array<32>(
+        unhex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"));
+
+    struct Case {
+        std::string name;
+        std::size_t chunk;
+        std::vector<std::uint8_t> tags;
+    };
+    Case cases[] = {
+        {"single", 4096, {tag_final}},
+        {"multi", 64, {tag_message, tag_message, tag_message, tag_final}},
+        {"rekey", 64, {tag_message, tag_rekey, tag_message, tag_final}},
+        {"empty", 4096, {tag_final}},
+    };
+
+    for (const auto& c : cases) {
+        auto ss = read_file(c.name + ".ss");
+        auto pt = read_file(c.name + ".pt");
+        check(!ss.empty(), "secretstream fixture " + c.name + " readable");
+        auto got = pull_stream(key, ss, c.chunk);
+        check(got.has_value() && equal(got->first, pt),
+              "secretstream decrypt " + c.name);
+        check(got.has_value() && equal(got->second, c.tags),
+              "secretstream tags " + c.name);
+    }
+
+    // A flipped byte in any message fails authentication.
+    {
+        auto ss = read_file("multi.ss");
+        ss[header_len + 5] ^= 0x01;  // flip a byte inside the first message body
+        auto got = pull_stream(key, ss, 64);
+        check(!got.has_value() && got.error() == aead::Error::Open,
+              "secretstream tamper rejected");
+    }
+
+    // A wrong chunk size misaligns the first message and fails authentication.
+    {
+        auto ss = read_file("multi.ss");
+        auto got = pull_stream(key, ss, 4096);
+        check(!got.has_value() && got.error() == aead::Error::Open,
+              "secretstream wrong chunk rejected");
+    }
+
+    // A short header is a malformed-stream error.
+    {
+        std::vector<std::uint8_t> shorthdr(10, 0);
+        auto pull = SecretStreamPull::make(
+            key, std::span<const std::uint8_t>(shorthdr.data(), shorthdr.size()));
+        check(!pull.has_value() && pull.error() == aead::Error::MalformedStream,
+              "secretstream short header rejected");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -645,6 +752,7 @@ int main() {
     test_stream_update_independence();
     test_stream_header_validation();
     test_stream_fixtures();
+    test_secretstream();
 
     std::cout << "passed: " << g_passed << ", failed: " << g_failed << "\n";
     return g_failed == 0 ? 0 : 1;

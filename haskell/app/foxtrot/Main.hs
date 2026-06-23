@@ -22,6 +22,7 @@ import           System.IO            (Handle, hPutStrLn, stderr, stdin, stdout)
 import qualified System.IO            as IO
 
 import qualified Foxtrot.ChaChaPoly1305 as A
+import qualified Foxtrot.SecretStream   as SS
 import qualified Foxtrot.Stream         as S
 
 version :: String
@@ -44,10 +45,17 @@ usage = unlines
   , "                      24 bytes (48 hex chars) for xchacha20           [required]"
   , "    --variant <name>  chacha8 | chacha12 | chacha20 | xchacha20       [default: chacha20]"
   , "    --aad <hex>       associated data, hex-encoded                    [default: empty]"
+  , "    --format <name>   fxs1 (default) | secretstream                   [default: fxs1]"
+  , "    --chunk-size <n>  secretstream message size, bytes (decrypt only) [default: 4096]"
   , "    --in <path>       input file                                      [default: stdin]"
   , "    --out <path>      output file                                     [default: stdout]"
   , "    -h, --help        print this help and exit"
   , "    --version         print the version and exit"
+  , ""
+  , "INTEROP:"
+  , "    --format secretstream  decrypt a libsodium crypto_secretstream file (decrypt"
+  , "                           only; needs --key and the --chunk-size used to encrypt;"
+  , "                           --nonce/--variant/--aad do not apply)."
   , ""
   , "VARIANTS:"
   , "    chacha20    the standard ChaCha20-Poly1305 (RFC 8439)"
@@ -90,12 +98,14 @@ data Opts = Opts
   , oNonce   :: String
   , oAad     :: String
   , oVariant :: String
+  , oFormat  :: String
+  , oChunk   :: String
   , oIn      :: Maybe FilePath
   , oOut     :: Maybe FilePath
   }
 
 emptyOpts :: Opts
-emptyOpts = Opts "" "" "" "" Nothing Nothing
+emptyOpts = Opts "" "" "" "" "" "" Nothing Nothing
 
 parseOpts :: [String] -> Either String Opts
 parseOpts = go emptyOpts
@@ -107,6 +117,8 @@ parseOpts = go emptyOpts
         "--nonce"   -> withVal (\v -> acc { oNonce = v })
         "--aad"     -> withVal (\v -> acc { oAad = v })
         "--variant" -> withVal (\v -> acc { oVariant = v })
+        "--format"  -> withVal (\v -> acc { oFormat = v })
+        "--chunk-size" -> withVal (\v -> acc { oChunk = v })
         "--in"      -> withVal (\v -> acc { oIn = Just v })
         "--out"     -> withVal (\v -> acc { oOut = Just v })
         _           -> Left ("unknown option " ++ show flag ++ "\n\n" ++ usage)
@@ -118,6 +130,75 @@ parseOpts = go emptyOpts
 
 runOpts :: Bool -> Opts -> IO (Either String ())
 runOpts encrypting opts =
+  case map toLower (oFormat opts) of
+    "" -> runFxs1
+    "fxs1" -> runFxs1
+    "secretstream" -> runSecretStream encrypting opts
+    other -> pure (Left ("unknown --format " ++ show other ++ " (fxs1|secretstream)"))
+  where
+    runFxs1 = runFxs1Opts encrypting opts
+
+-- The libsodium secretstream interop path: decrypt only, key + chunk size, no
+-- nonce/variant/aad. See "Foxtrot.SecretStream".
+runSecretStream :: Bool -> Opts -> IO (Either String ())
+runSecretStream encrypting opts
+  | encrypting =
+      pure (Left "--format secretstream is decrypt-only (foxtrot does not produce secretstream files)")
+  | otherwise =
+      case prepare of
+        Left err -> pure (Left err)
+        Right (key, chunk) -> do
+          inH <- openInput (oIn opts)
+          outH <- openOutput (oOut opts)
+          result <- decryptSecretStream key chunk inH outH
+          closeInput (oIn opts) inH
+          closeOutput (oOut opts) outH
+          case result of
+            Left err -> cleanupOut (oOut opts) >> pure (Left err)
+            Right () -> pure (Right ())
+  where
+    prepare = do
+      when (null (oKey opts)) (Left "--key is required")
+      key <- mapErr "key" (unhex (oKey opts))
+      when (B.length key /= 32) (Left ("key must be 32 bytes, got " ++ show (B.length key)))
+      chunk <- parseChunk (oChunk opts)
+      Right (key, chunk)
+
+    parseChunk "" = Right 4096
+    parseChunk s = case reads s :: [(Int, String)] of
+      [(n, "")] | n > 0 -> Right n
+      _ -> Left "--chunk-size must be a positive integer"
+
+-- Read the 24-byte header, init the puller, then loop reading fixed
+-- (chunk + aLen)-byte messages, verify-and-decrypt each, write the plaintext,
+-- and stop at the FINAL tag. A wrong chunk size misaligns the first message and
+-- fails authentication (loud, not silent). EOF before a FINAL message is a
+-- truncated stream. Auth failure stops before any further write (and the caller
+-- deletes the --out file).
+decryptSecretStream :: B.ByteString -> Int -> Handle -> Handle -> IO (Either String ())
+decryptSecretStream key chunk inH outH = do
+  header <- B.hGet inH SS.headerLen
+  if B.length header < SS.headerLen
+    then pure (Left "input is too short to contain a secretstream header")
+    else case SS.initPull key header of
+           Left e   -> pure (Left e)
+           Right st -> loop st
+  where
+    segLen = chunk + SS.aLen
+    loop st = do
+      msg <- B.hGet inH segLen
+      if B.null msg
+        then pure (Left "secretstream is truncated (no final message)")
+        else case SS.pull st msg B.empty of
+               Left _ -> pure (Left "authentication failed")
+               Right (plaintext, tag, st') -> do
+                 B.hPut outH plaintext
+                 if tag == SS.tagFinal
+                   then pure (Right ())
+                   else loop st'
+
+runFxs1Opts :: Bool -> Opts -> IO (Either String ())
+runFxs1Opts encrypting opts =
   case prepare of
     Left err -> pure (Left err)
     Right (variant, hadVariant, key, nonce, aad) ->

@@ -13,13 +13,17 @@ For production use, prefer an audited library.
 ## Layout
 
 - `include/foxtrot/` — the public headers: `chacha.h`, `poly1305.h`,
-  `chacha20poly1305.h`, `stream.h`.
+  `chacha20poly1305.h`, `stream.h`, `secretstream.h`.
 - `src/chacha.c` — the ChaCha stream cipher (8/12/20 rounds) and HChaCha20.
 - `src/poly1305.c` — the Poly1305 one-time MAC (five 26-bit limbs).
 - `src/chacha20poly1305.c` — the AEAD: the four variants, the RFC framing, and the
   constant-time tag compare.
 - `src/stream.c` — the FXS1 chunked streaming layer (the STREAM construction over the
   one-shot AEAD). Hosted but allocation-free; excluded from the freestanding target.
+- `src/secretstream.c` — decrypt-only interop with libsodium's
+  `crypto_secretstream_xchacha20poly1305`. Hosted construction side (like `stream.c`),
+  excluded from the freestanding target; reuses the existing ChaCha and Poly1305
+  primitives.
 - `src/cli_foxtrot.c`, `src/cli_signet.c` — the two CLIs.
 - `tests/test_foxtrot.c` — the test runner (a custom assert-based harness).
 
@@ -38,9 +42,9 @@ The `freestanding` target compiles `chacha.c`, `poly1305.c`, and
 `chacha20poly1305.c` with `-ffreestanding` (no OS, no allocator), depending only on
 `<stddef.h>`/`<stdint.h>`. The CLIs and file I/O, which need `malloc`/`FILE`, are
 intentionally excluded: the primitives and the AEAD construction are portable, the
-CLI is not. The FXS1 streaming layer (`stream.c`) is hosted (it is the CLI's framing)
-and is excluded from the freestanding target, though it does not itself pull in
-`malloc`/`stdio`.
+CLI is not. The FXS1 streaming layer (`stream.c`) and the libsodium secretstream
+interop (`secretstream.c`) are hosted construction-side modules, excluded from the
+freestanding target, though they do not themselves pull in `malloc`/`stdio`.
 
 ## The variants
 
@@ -84,6 +88,28 @@ On a decrypt authentication failure the CLI writes nothing further, removes any
 `--out` file, and exits 1 with `foxtrot: authentication failed`. The streaming API
 lives in `foxtrot/stream.h` (`foxtrot_fxs1_encryptor_*` and `foxtrot_fxs1_decryptor_*`,
 plus header encode/decode), built on the existing one-shot AEAD.
+
+### libsodium secretstream interop (decrypt only)
+
+`foxtrot decrypt --format secretstream` reads a file produced by libsodium's
+`crypto_secretstream_xchacha20poly1305`. This is decrypt-only interop, not a foxtrot
+format: `encrypt --format secretstream` is an error, and foxtrot never produces
+secretstream files. It adds no new cryptography; it reuses the existing ChaCha20
+keystream, HChaCha20, and Poly1305 and only implements libsodium's per-message MAC
+framing and rolling nonce/rekey state machine (`foxtrot/secretstream.h`,
+`foxtrot_secretstream_pull_*`).
+
+```
+foxtrot decrypt --format secretstream --key <hex> [--chunk-size <n>] [--in <path>] [--out <path>]
+```
+
+secretstream is a streaming API, not a fixed file container: it defines a 24-byte
+header and a sequence of messages but not how a file lays them out. foxtrot assumes
+fixed-size messages, so you must pass the same `--chunk-size` that was used to encrypt
+(default 4096). `--key` is required; `--nonce`, `--variant`, and `--aad` do not apply.
+A wrong `--chunk-size` misaligns the first message and fails authentication loudly
+(exit 1, `--out` removed), rather than silently misdecoding. A stream that ends before
+its FINAL message is reported as truncated.
 
 `signet` is the Poly1305 one-time MAC tool. It prints the 16-byte tag as hex, or with
 `--verify <hex>` compares in constant time (exit 0 on match, 1 on mismatch).

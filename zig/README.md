@@ -23,6 +23,11 @@ cross-compatible: any port's CLI output decrypts with any other port's CLI.
 - `src/stream.zig` - the FXS1 chunked streaming format (`StreamEncryptor`,
   `StreamDecryptor`, header encode/decode), layered on `seal`/`open`. Uses an
   allocator, so it is not part of the freestanding primitives set.
+- `src/secretstream.zig` - decrypt-only interop with libsodium's
+  `crypto_secretstream_xchacha20poly1305` (`Pull.init`/`pull`/`deinit`). Reuses the
+  existing ChaCha20 keystream, `hchacha20`, and `Poly1305`; only libsodium's
+  per-message framing and rolling-nonce/rekey state machine are new. Uses an
+  allocator, so it is not part of the freestanding primitives set.
 - `src/root.zig` - the public `foxtrot` module re-exporting the above.
 - `src/primitives.zig` - ChaCha + Poly1305 only, for the bare-metal build.
 - `src/cli_foxtrot.zig`, `src/cli_signet.zig` - the two CLIs.
@@ -76,6 +81,32 @@ failure. The Rust, Go, and TypeScript foxtrot CLIs use the identical FXS1 format
 their outputs decrypt across all ports. This replaces the older bare `ct || tag`
 single-message CLI layout; the `seal`/`open` primitive (still pinned to the RFC
 vectors) is now the per-chunk primitive.
+
+### libsodium secretstream interop (decrypt only)
+
+`foxtrot decrypt --format secretstream` reads a file produced by libsodium's
+`crypto_secretstream_xchacha20poly1305` and recovers the plaintext:
+
+```
+foxtrot decrypt --format secretstream --key <hex> --chunk-size <n> [--in <path>] [--out <path>]
+```
+
+This is interop, not a new format, and it adds no new cryptography: it reuses the
+existing ChaCha20 keystream, HChaCha20, and Poly1305, and only implements
+libsodium's per-message framing and rolling-nonce/rekey state machine
+(`src/secretstream.zig`). It is decrypt-only: `encrypt --format secretstream` is an
+error, since foxtrot does not produce secretstream files. `--format` defaults to
+`fxs1`, so the FXS1 path above is unchanged; `--nonce`, `--variant`, and `--aad` do
+not apply to secretstream.
+
+secretstream is a streaming API, not a fixed file container: it defines a 24-byte
+header and a sequence of messages, but not how a file lays them out. foxtrot assumes
+the common convention of fixed-size messages and needs the chunk size out of band
+via `--chunk-size` (default 4096, the encrypter's plaintext chunk size). A wrong
+`--chunk-size` misaligns the first message and fails authentication loudly (it is
+never a silent misdecode); a stream that ends before its FINAL message is reported
+as truncated. As with FXS1 decrypt, an authentication failure deletes the `--out`
+file and exits 1.
 
 `signet` is the Poly1305 one-time MAC tool:
 

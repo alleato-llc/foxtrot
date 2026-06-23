@@ -112,6 +112,26 @@ port's CLI. (This replaces the older bare `ciphertext || tag` CLI layout; the li
 `seal`/`open` still produce that RFC framing and stay pinned to the published
 vectors.)
 
+### libsodium secretstream interop (decrypt only)
+
+`foxtrot decrypt --format secretstream` reads files produced by libsodium's
+`crypto_secretstream_xchacha20poly1305`. This is interop, not a foxtrot format: it
+adds no new cryptography (it reuses HChaCha20, the ChaCha20 keystream, and the
+incremental Poly1305) and only implements libsodium's per-message framing plus its
+rolling nonce/rekey state machine. It is decrypt-only: `encrypt --format
+secretstream` is an error, since foxtrot does not produce secretstream files.
+
+```
+foxtrot decrypt --format secretstream --key <hex> --chunk-size <N> [--in <path>] [--out <path>]
+```
+
+secretstream is a streaming API, not a fixed file container: it defines a 24-byte
+header and a sequence of messages but not how a file lays them out. foxtrot assumes
+fixed-size messages, so the chunk size (the encrypter's plaintext bytes per message)
+is not stored in the stream and must be supplied with `--chunk-size` (default 4096).
+A wrong `--chunk-size` misaligns the first message and fails authentication loudly
+rather than producing garbage. `--nonce`, `--variant`, and `--aad` do not apply.
+
 `signet` is the Poly1305 one-time MAC tool:
 
 ```

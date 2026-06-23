@@ -184,6 +184,37 @@ for dec in $PORTS; do
 done
 note "  done"
 
+# --- libsodium secretstream interop: every port decrypts the libsodium-produced
+#     fixtures (ground truth from the real libsodium) and rejects a tampered one. ---
+note ""
+note "libsodium secretstream decrypt (interop):"
+SS_DIR="$ROOT/tests/secretstream"
+# fixture name -> chunk size used at encrypt time.
+ss_chunk() { case "$1" in single|empty) echo 4096 ;; multi|rekey) echo 64 ;; esac; }
+if [ -d "$SS_DIR" ]; then
+  for fx in single multi rekey empty; do
+    chunk="$(ss_chunk "$fx")"
+    for p in $PORTS; do
+      if run_tool foxtrot "$p" decrypt --format secretstream --key "$KEY" --chunk-size "$chunk" --in "$SS_DIR/$fx.ss" > "$WORK/ss.out" 2>"$WORK/err" \
+         && cmp -s "$WORK/ss.out" "$SS_DIR/$fx.pt"; then ok
+      else bad "secretstream $fx: $p did not recover the plaintext ($(cat "$WORK/err"))"; fi
+    done
+    note "  $fx (chunk $chunk): done"
+  done
+  # A tampered fixture (flip a ciphertext byte past the 24-byte header) must be
+  # rejected by every port.
+  cp "$SS_DIR/multi.ss" "$WORK/ss.bad"
+  printf '%b' "$(printf '\\x%02x' $(( $(dd if="$WORK/ss.bad" bs=1 skip=30 count=1 2>/dev/null | od -An -tu1) ^ 1 )))" | dd of="$WORK/ss.bad" bs=1 seek=30 count=1 conv=notrunc 2>/dev/null
+  for p in $PORTS; do
+    if run_tool foxtrot "$p" decrypt --format secretstream --key "$KEY" --chunk-size 64 --in "$WORK/ss.bad" >/dev/null 2>&1; then
+      bad "secretstream tamper: $p accepted a flipped byte"
+    else ok; fi
+  done
+  note "  tamper: done"
+else
+  note "  (skipped: $SS_DIR not found)"
+fi
+
 # --- signet: every port agrees on the tag, and matches the committed fixture ---
 note ""
 note "signet tag agreement:"

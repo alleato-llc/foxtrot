@@ -9,6 +9,26 @@ file records the Haskell-specific details. Format:
 
 ### Added
 
+- Decrypt-only interop with libsodium's `crypto_secretstream_xchacha20poly1305`
+  (`Foxtrot.SecretStream`): a pure pull state (`initPull`, `pull`) that reuses the
+  existing ChaCha20 keystream, HChaCha20, and Poly1305. It adds no new
+  cryptography, only libsodium's per-message MAC framing (note the asymmetric
+  padding: the associated data is padded up to a 16-byte boundary, but the
+  ciphertext is padded by `mlen mod 16`, with a `64 + mlen` length field) and the
+  rolling nonce/rekey state machine. The `foxtrot` CLI gains
+  `--format <fxs1|secretstream>` (default `fxs1`) and `--chunk-size <n>` (default
+  4096); `decrypt --format secretstream` reads a 24-byte header and fixed
+  `chunk + 17`-byte messages, stops at the FINAL tag, and on an auth or
+  malformed/truncated-stream failure deletes the `--out` file and exits 1.
+  `encrypt --format secretstream` is an error (foxtrot does not produce
+  secretstream files). secretstream is a streaming API, not a fixed container: the
+  chunk size is not stored in the stream and must be supplied; a wrong size fails
+  the first message's authentication. The fxs1 path, flags, `--version`, `--help`,
+  and `signet` are unchanged.
+- secretstream decrypt tests in the suite: decrypt the four libsodium fixtures in
+  `../tests/secretstream/` (asserting plaintext and tag sequence, including the
+  mlen=37 `single` case that exercises the remainder padding), plus tamper,
+  wrong-chunk-size, short-header, and truncated-stream rejection.
 - The FXS1 chunked streaming format (`Foxtrot.Stream`): a STREAM construction over
   the existing one-shot `seal`/`open`, so arbitrarily large inputs encrypt and
   decrypt in constant memory, on pipes, with each chunk authenticated before its

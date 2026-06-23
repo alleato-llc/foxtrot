@@ -9,6 +9,24 @@ Go-specific details. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 
 ### Added
 
+- Decrypt-only interop with libsodium's `crypto_secretstream_xchacha20poly1305`:
+  a new `secretstream` package with `NewPull(key, header)` and `(*Pull).Pull(message,
+  ad) (plaintext, tag, err)`, the `HeaderLen`/`ALen` constants and the
+  `TagMessage`/`TagPush`/`TagRekey`/`TagFinal` tags, plus `ErrMalformedStream`/
+  `ErrAuth`. It adds no new cryptography: it reuses the existing `chacha` (block/apply,
+  20 rounds, plus HChaCha20) and `poly1305` packages and the rolling nonce/rekey state
+  machine, and wipes the subkey via `Wipe`. The per-message MAC mirrors libsodium
+  exactly, including the asymmetric padding (the associated data pads up to a 16-byte
+  boundary, but the ciphertext pads by `mlen % 16`, the remainder) and the `64 + mlen`
+  length field. Pinned to the committed libsodium fixtures in `tests/secretstream/`
+  (single/multi/rekey/empty). The `foxtrot` CLI gains `--format <fxs1|secretstream>`
+  (default `fxs1`) and `--chunk-size <N>` (default 4096): `decrypt --format
+  secretstream` reads the 24-byte header and fixed `chunk + ALen` byte messages,
+  stopping at the FINAL tag, and deletes the `--out` file on auth failure or
+  truncation. This is decrypt-only (`encrypt --format secretstream` is an error;
+  foxtrot does not produce secretstream files). secretstream is a streaming API, not a
+  fixed container, so the chunk size is out of band: a wrong `--chunk-size` fails
+  authentication rather than misdecoding silently.
 - FXS1 chunked streaming format in `chacha20poly1305`: `NewStreamEncryptor`
   (Update/Finalize) and `NewStreamDecryptor` (DecryptChunk), with `EncodeHeader`/
   `DecodeHeader`, the `Magic`/`ChunkSize`/`HeaderSize` constants, and a new

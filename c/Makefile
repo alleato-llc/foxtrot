@@ -9,7 +9,7 @@ CFLAGS += -Iinclude
 # The primitives plus the AEAD are freestanding-safe. The FXS1 streaming layer
 # (src/stream.c) is hosted (it frames the AEAD for the CLI) but does not itself pull
 # in malloc/stdio, so it ships in the same static library.
-LIB_SRCS := src/chacha.c src/poly1305.c src/chacha20poly1305.c src/stream.c
+LIB_SRCS := src/chacha.c src/poly1305.c src/chacha20poly1305.c src/stream.c src/secretstream.c
 LIB_OBJS := $(LIB_SRCS:.c=.o)
 
 all: foxtrot signet

@@ -5,6 +5,7 @@ const chacha = foxtrot.chacha;
 const poly1305 = foxtrot.poly1305;
 const aead = foxtrot.chacha20poly1305;
 const stream = foxtrot.stream;
+const secretstream = foxtrot.secretstream;
 
 // hex decodes a compile-time hex string into a fixed-size byte array.
 fn hex(comptime s: []const u8) [s.len / 2]u8 {
@@ -608,4 +609,126 @@ test "stream: short segment malformed" {
 test "stream: bad nonce length" {
     const a = testing.allocator;
     try testing.expectError(stream.Error.BadNonceLength, stream.StreamEncryptor.init(a, .chacha20, &stream_key, &stream_n24, &stream_aad));
+}
+
+// ---------------------------------------------------------------------------
+// libsodium crypto_secretstream_xchacha20poly1305 decrypt interop.
+// ---------------------------------------------------------------------------
+
+// The fixtures are real libsodium output (see tests/secretstream/), embedded at
+// compile time. Shared key 00..1f.
+const ss_key = hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+
+// These names are anonymous imports wired up in build.zig, pointing at the shared
+// top-level tests/secretstream/ files (outside the Zig package path).
+const ss_single_ss = @embedFile("single.ss");
+const ss_single_pt = @embedFile("single.pt");
+const ss_multi_ss = @embedFile("multi.ss");
+const ss_multi_pt = @embedFile("multi.pt");
+const ss_rekey_ss = @embedFile("rekey.ss");
+const ss_rekey_pt = @embedFile("rekey.pt");
+const ss_empty_ss = @embedFile("empty.ss");
+const ss_empty_pt = @embedFile("empty.pt");
+
+// Drive a Pull over a whole secretstream file with fixed `chunk`-byte messages,
+// the same way the CLI does. Returns the recovered plaintext (caller frees) and the
+// observed tag sequence (caller frees). Stops at the FINAL tag; a 0-byte read with
+// no FINAL is a truncation error.
+const PullResult = struct { plaintext: []u8, tags: []u8 };
+
+fn ssDecrypt(a: std.mem.Allocator, file: []const u8, chunk: usize) !PullResult {
+    if (file.len < secretstream.HEADER_LEN) return secretstream.Error.MalformedStream;
+    var pull = try secretstream.Pull.init(&ss_key, file[0..secretstream.HEADER_LEN]);
+    defer pull.deinit();
+
+    var body = file[secretstream.HEADER_LEN..];
+    const seg = chunk + secretstream.A_LEN;
+
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(a);
+    var tags: std.ArrayList(u8) = .empty;
+    errdefer tags.deinit(a);
+
+    while (true) {
+        if (body.len == 0) return error.Truncated;
+        const take = @min(body.len, seg);
+        const msg = try pull.pull(a, body[0..take], &.{});
+        defer a.free(msg.plaintext);
+        try out.appendSlice(a, msg.plaintext);
+        try tags.append(a, msg.tag);
+        body = body[take..];
+        if (msg.tag == secretstream.TAG_FINAL) break;
+    }
+    return .{ .plaintext = try out.toOwnedSlice(a), .tags = try tags.toOwnedSlice(a) };
+}
+
+// Secretstream case 1: each fixture decrypts to its .pt and the tag sequence
+// matches the spec (the last tag is FINAL).
+test "secretstream: decrypt the four fixtures" {
+    const a = testing.allocator;
+    const M = secretstream.TAG_MESSAGE;
+    const R = secretstream.TAG_REKEY;
+    const F = secretstream.TAG_FINAL;
+    const Fixture = struct {
+        file: []const u8,
+        pt: []const u8,
+        chunk: usize,
+        tags: []const u8,
+    };
+    const fixtures = [_]Fixture{
+        .{ .file = ss_single_ss, .pt = ss_single_pt, .chunk = 4096, .tags = &.{F} },
+        .{ .file = ss_multi_ss, .pt = ss_multi_pt, .chunk = 64, .tags = &.{ M, M, M, F } },
+        .{ .file = ss_rekey_ss, .pt = ss_rekey_pt, .chunk = 64, .tags = &.{ M, R, M, F } },
+        .{ .file = ss_empty_ss, .pt = ss_empty_pt, .chunk = 4096, .tags = &.{F} },
+    };
+    for (fixtures) |f| {
+        const res = try ssDecrypt(a, f.file, f.chunk);
+        defer a.free(res.plaintext);
+        defer a.free(res.tags);
+        try testing.expectEqualSlices(u8, f.pt, res.plaintext);
+        try testing.expectEqualSlices(u8, f.tags, res.tags);
+    }
+}
+
+// Secretstream case 2: a flipped byte in any message fails authentication.
+test "secretstream: tampered message rejected" {
+    const a = testing.allocator;
+    // Flip a byte inside the first message body of `multi` (past the 24-byte header
+    // and the 1-byte encrypted tag).
+    const tampered = try a.dupe(u8, ss_multi_ss);
+    defer a.free(tampered);
+    tampered[secretstream.HEADER_LEN + 5] ^= 0x01;
+    try testing.expectError(secretstream.Error.AuthFailed, ssDecrypt(a, tampered, 64));
+}
+
+// Secretstream case 3: a wrong chunk size misaligns the first message and fails
+// authentication (loud, not a silent misdecode).
+test "secretstream: wrong chunk size rejected" {
+    const a = testing.allocator;
+    try testing.expectError(secretstream.Error.AuthFailed, ssDecrypt(a, ss_multi_ss, 4096));
+    try testing.expectError(secretstream.Error.AuthFailed, ssDecrypt(a, ss_multi_ss, 32));
+}
+
+// Secretstream case 4: a short or bad header is a malformed-stream error.
+test "secretstream: bad header rejected" {
+    const a = testing.allocator;
+    var short: [secretstream.HEADER_LEN - 1]u8 = .{0} ** (secretstream.HEADER_LEN - 1);
+    try testing.expectError(secretstream.Error.MalformedStream, secretstream.Pull.init(&ss_key, &short));
+    // A full file truncated to fewer than 24 header bytes is malformed too.
+    try testing.expectError(secretstream.Error.MalformedStream, ssDecrypt(a, ss_single_ss[0..10], 4096));
+    // A message shorter than A_LEN is malformed.
+    var pull = try secretstream.Pull.init(&ss_key, ss_single_ss[0..secretstream.HEADER_LEN]);
+    defer pull.deinit();
+    try testing.expectError(secretstream.Error.MalformedStream, pull.pull(a, &.{ 0, 1, 2 }, &.{}));
+}
+
+// Secretstream case 5: truncation (the stream ends before a FINAL message) is
+// detected rather than silently accepted.
+test "secretstream: truncation detected" {
+    const a = testing.allocator;
+    // Drop the last (8-byte) FINAL message of `multi` so the stream ends without a
+    // FINAL tag. The remaining three MESSAGE chunks decrypt, then the input runs out.
+    const final_msg_len = 8 + secretstream.A_LEN;
+    const truncated = ss_multi_ss[0 .. ss_multi_ss.len - final_msg_len];
+    try testing.expectError(error.Truncated, ssDecrypt(a, truncated, 64));
 }

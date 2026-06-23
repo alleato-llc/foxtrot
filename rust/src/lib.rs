@@ -45,5 +45,7 @@ pub mod chacha;
 pub mod chacha20poly1305;
 pub mod poly1305;
 #[cfg(feature = "alloc")]
+pub mod secretstream;
+#[cfg(feature = "alloc")]
 pub mod stream;
 mod zeroize;

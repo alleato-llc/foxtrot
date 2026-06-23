@@ -9,6 +9,29 @@ the Zig-specific details. Format: [Keep a Changelog](https://keepachangelog.com/
 
 ### Added
 
+- Decrypt-only interop with libsodium's `crypto_secretstream_xchacha20poly1305`
+  (`src/secretstream.zig`): a `Pull` struct with `init(key, header)`, `pull(allocator,
+  message, ad)` returning the plaintext plus the message tag byte, and `deinit`
+  (which `secureZero`s the rolling subkey). It adds no new cryptography, reusing the
+  existing 20-round ChaCha keystream (`chacha.block`/`chacha.apply`), `chacha.hchacha20`,
+  the incremental `Poly1305`, and `std.crypto.timing_safe.eql` for the constant-time
+  MAC compare; only libsodium's per-message framing and the rolling-nonce/rekey state
+  machine are new. Constants `HEADER_LEN`/`A_LEN`/the four tag bytes and an
+  `error.MalformedStream`. The per-message MAC pads the associated data up to a
+  16-byte boundary but pads the ciphertext by `mlen % 16` (the remainder), with a
+  length field of `64 + mlen`, matching libsodium exactly. Exported from `src/root.zig`
+  as `foxtrot.secretstream`. It uses an allocator, so it is not part of the
+  `freestanding` primitives set. Tests decrypt the four real-libsodium fixtures
+  (`single`/`multi`/`rekey`/`empty`) asserting plaintext and tag sequences, and reject
+  a tampered message, a wrong chunk size, a bad header, and a truncated stream.
+- The `foxtrot` CLI gains `--format <fxs1|secretstream>` (default `fxs1`) and
+  `--chunk-size <n>` (default 4096). `decrypt --format secretstream` reads the
+  24-byte header, then loops reading `chunk + A_LEN`-byte messages, verifies and
+  decrypts each, writes the plaintext, and stops at the FINAL tag; input ending
+  before a FINAL message is a truncation error, and on authentication failure it
+  deletes the `--out` file and exits 1. `encrypt --format secretstream` is an error
+  (decrypt-only). The FXS1 path, flags, `--help`, `--version`, and key
+  `secureZero`/`mlock` hygiene are unchanged; `signet` is unchanged.
 - The FXS1 chunked streaming format (`src/stream.zig`): `StreamEncryptor`
   (`init` returns the header, `update`, `finalize`), `StreamDecryptor`
   (`init`, `decryptChunk`), and header `encodeHeader`/`decodeHeader`, layered on the

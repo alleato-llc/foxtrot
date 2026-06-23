@@ -22,6 +22,7 @@
 #include <sys/mman.h>
 
 #include "foxtrot/chacha20poly1305.hpp"
+#include "foxtrot/secretstream.hpp"
 #include "foxtrot/stream.hpp"
 #include "secure_wipe.hpp"
 
@@ -51,12 +52,23 @@ constexpr const char* kUsage =
     "chacha20]\n"
     "    --aad <hex>       associated data, hex-encoded                    [default: "
     "empty]\n"
+    "    --format <name>   fxs1 (default) | secretstream                   [default: "
+    "fxs1]\n"
+    "    --chunk-size <n>  secretstream message size, bytes (decrypt only) [default: "
+    "4096]\n"
     "    --in <path>       input file                                      [default: "
     "stdin]\n"
     "    --out <path>      output file                                     [default: "
     "stdout]\n"
     "    -h, --help        print this help and exit\n"
     "    --version         print the version and exit\n"
+    "\n"
+    "INTEROP:\n"
+    "    --format secretstream  decrypt a libsodium crypto_secretstream file "
+    "(decrypt\n"
+    "                           only; needs --key and the --chunk-size used to "
+    "encrypt;\n"
+    "                           --nonce/--variant/--aad do not apply).\n"
     "\n"
     "VARIANTS:\n"
     "    chacha20    the standard ChaCha20-Poly1305 (RFC 8439)\n"
@@ -274,6 +286,54 @@ void do_decrypt(foxtrot::aead::Variant variant,
     writer.flush();
 }
 
+// Decrypt a libsodium secretstream file (interop). Read the 24-byte header, then read
+// fixed chunk + a_len byte messages, verify-and-decrypt each, and stop at the FINAL
+// tag. The chunk size must match the encrypter; a wrong size fails the first
+// message's authentication. On auth failure (or truncation), delete any --out file
+// and fail. The stream is truncated if it ends before a FINAL message.
+void do_decrypt_secretstream(const std::array<std::uint8_t, 32>& key,
+                             std::size_t chunk, const std::string& in_path,
+                             const std::string& out_path) {
+    using foxtrot::secretstream::a_len;
+    using foxtrot::secretstream::header_len;
+    using foxtrot::secretstream::SecretStreamPull;
+    using foxtrot::secretstream::tag_final;
+
+    Reader reader(in_path);
+
+    std::array<std::uint8_t, header_len> header{};
+    std::size_t got = reader.fill(header);
+    if (got < header_len)
+        fail("input is too short to contain a secretstream header");
+
+    auto pull = SecretStreamPull::make(key, header);
+    if (!pull) fail("input is not a valid secretstream");
+
+    Writer writer(out_path);
+    const std::size_t seg_len = chunk + a_len;
+    std::vector<std::uint8_t> buf(seg_len);
+
+    for (;;) {
+        std::size_t n = reader.fill(buf);
+        if (n == 0) {
+            // Ran out of input before a FINAL message: truncated stream.
+            writer.discard();
+            fail("secretstream is truncated (no final message)");
+        }
+        auto out = pull->pull(std::span<const std::uint8_t>(buf.data(), n),
+                              std::span<const std::uint8_t>{});
+        if (!out) {
+            // Verify-before-emit failed: nothing further is written. Remove a partial
+            // --out file and fail.
+            writer.discard();
+            fail("authentication failed");
+        }
+        writer.write(out->plaintext);
+        if (out->tag == tag_final) break;
+    }
+    writer.flush();
+}
+
 int run(const std::vector<std::string>& args) {
     for (const auto& a : args) {
         if (a == "-h" || a == "--help") {
@@ -298,6 +358,7 @@ int run(const std::vector<std::string>& args) {
     }
 
     std::string key_hex, nonce_hex, aad_hex, variant_name, in_path, out_path;
+    std::string format_name, chunk_str;
     for (std::size_t i = 1; i < args.size(); ++i) {
         const std::string& flag = args[i];
         auto value = [&]() -> std::string {
@@ -312,6 +373,10 @@ int run(const std::vector<std::string>& args) {
             aad_hex = value();
         } else if (flag == "--variant") {
             variant_name = value();
+        } else if (flag == "--format") {
+            format_name = value();
+        } else if (flag == "--chunk-size") {
+            chunk_str = value();
         } else if (flag == "--in") {
             in_path = value();
         } else if (flag == "--out") {
@@ -320,6 +385,45 @@ int run(const std::vector<std::string>& args) {
             fail("unknown option \"" + flag + "\"\n\n" + kUsage);
         }
     }
+
+    // The libsodium secretstream interop path: decrypt only, key + chunk size, no
+    // nonce/variant/aad. (See foxtrot::secretstream.)
+    if (format_name == "secretstream") {
+        if (encrypting)
+            fail("--format secretstream is decrypt-only (foxtrot does not produce "
+                 "secretstream files)");
+        if (key_hex.empty()) fail("--key is required");
+        std::vector<std::uint8_t> ss_key_b = unhex(key_hex, "key");
+        if (ss_key_b.size() != 32)
+            fail("key must be 32 bytes, got " + std::to_string(ss_key_b.size()));
+        std::size_t chunk = 4096;
+        if (!chunk_str.empty()) {
+            try {
+                std::size_t pos = 0;
+                long long parsed = std::stoll(chunk_str, &pos);
+                if (pos != chunk_str.size() || parsed <= 0)
+                    fail("--chunk-size must be a positive integer");
+                chunk = static_cast<std::size_t>(parsed);
+            } catch (const std::exception&) {
+                fail("--chunk-size must be a positive integer");
+            }
+        }
+        std::array<std::uint8_t, 32> ss_key{};
+        std::copy(ss_key_b.begin(), ss_key_b.end(), ss_key.begin());
+        foxtrot::detail::secure_wipe(ss_key_b.data(), ss_key_b.size());
+        struct KeyGuard {
+            std::array<std::uint8_t, 32>& k;
+            ~KeyGuard() {
+                ::munlock(k.data(), k.size());
+                foxtrot::detail::secure_wipe(k.data(), k.size());
+            }
+        } ss_key_guard{ss_key};
+        ::mlock(ss_key.data(), ss_key.size());  // best-effort; ignore failure
+        do_decrypt_secretstream(ss_key, chunk, in_path, out_path);
+        return 0;
+    }
+    if (!format_name.empty() && format_name != "fxs1")
+        fail("unknown --format \"" + format_name + "\" (fxs1|secretstream)");
 
     foxtrot::aead::Variant variant = parse_variant(variant_name);
 

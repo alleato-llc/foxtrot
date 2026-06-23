@@ -7,6 +7,11 @@ demo). Cross-cutting changes live in the [Core CHANGELOG](../CHANGELOG.md);
 
 ## [Unreleased]
 
+### Added
+
+- A note in the implementations section that every port can decrypt libsodium
+  `crypto_secretstream` files (`--format secretstream`, decrypt-only interop).
+
 ### Changed
 
 - The in-browser encrypt/decrypt demo now produces and reads the **FXS1** chunked

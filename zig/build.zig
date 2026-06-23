@@ -44,14 +44,24 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(signet_exe);
 
     // Tests: a separate module rooted at tests/, importing the foxtrot module.
-    const tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{.{ .name = "foxtrot", .module = foxtrot_mod }},
-        }),
+    const test_mod = b.createModule(.{
+        .root_source_file = b.path("tests/test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "foxtrot", .module = foxtrot_mod }},
     });
+    // The libsodium secretstream fixtures live in the shared top-level
+    // tests/secretstream/ directory (outside this package), so they are imported
+    // explicitly here and embedded with @embedFile(name) in the test module.
+    const ss_fixtures = [_][]const u8{
+        "single.ss", "single.pt", "multi.ss", "multi.pt",
+        "rekey.ss",  "rekey.pt",  "empty.ss", "empty.pt",
+    };
+    for (ss_fixtures) |name| {
+        const rel = b.fmt("../tests/secretstream/{s}", .{name});
+        test_mod.addAnonymousImport(name, .{ .root_source_file = b.path(rel) });
+    }
+    const tests = b.addTest(.{ .root_module = test_mod });
     const run_tests = b.addRunArtifact(tests);
     const test_step = b.step("test", "Run the test suite");
     test_step.dependOn(&run_tests.step);
