@@ -75,6 +75,13 @@ memory, so arbitrarily large files work on pipes, and each chunk is verified bef
 its plaintext is released. The format and all four variants are identical across all
 nine ports, so any port's output decrypts with any other port's CLI.
 
+As one piece of interop, `foxtrot decrypt --format secretstream --key <hex>
+[--chunk-size N]` reads files produced by libsodium's
+`crypto_secretstream_xchacha20poly1305` (decrypt only; built on the same
+XChaCha20-Poly1305 primitive, no dependencies). secretstream defines no fixed file
+container, so `--chunk-size` must match the encrypter (default 4096); a wrong size
+fails authentication. foxtrot does not produce secretstream files.
+
 ```
 # Rust
 cargo run -q --manifest-path rust/Cargo.toml -- encrypt --key <hex> --nonce <hex> --in msg --out msg.fox

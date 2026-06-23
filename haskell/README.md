@@ -28,6 +28,11 @@ vectors is the point, not speed.
   pure chunk helpers (`encodeHeader`, `decodeHeader`, `sealChunk`, `openChunk`)
   and an IO driver (`streamEncrypt`, `streamDecrypt`) that streams `Handle` to
   `Handle` in constant memory.
+- `src/Foxtrot/SecretStream.hs` — decrypt-only interop with libsodium's
+  `crypto_secretstream_xchacha20poly1305`: a pure pull state (`initPull`, `pull`)
+  that reuses the existing ChaCha20 keystream, HChaCha20, and Poly1305. It adds
+  no new cryptography, only libsodium's per-message framing and rolling
+  nonce/rekey state machine.
 - `app/foxtrot/Main.hs`, `app/signet/Main.hs` — the two CLIs.
 
 ## Variants
@@ -86,6 +91,28 @@ vectors) and are the per-chunk primitive. `signet` prints the 16-byte Poly1305 t
 lowercase hex, or with `--verify <hex>` compares in constant time (exit 0 on match,
 1 on mismatch); it is a one-shot MAC and is not affected by FXS1.
 
+## libsodium secretstream (decrypt-only interop)
+
+`foxtrot decrypt --format secretstream` reads files produced by libsodium's
+`crypto_secretstream_xchacha20poly1305`:
+
+```
+cabal run -v0 foxtrot -- decrypt --format secretstream --key <hex> --chunk-size <n> [--in <path>] [--out <path>]
+```
+
+This is interop, not a foxtrot format: it adds no new cryptography, reusing the
+existing ChaCha20 keystream, HChaCha20, and Poly1305, and only implements
+libsodium's per-message framing and rolling nonce/rekey state machine. It is
+**decrypt-only** (`encrypt --format secretstream` is an error; foxtrot does not
+produce secretstream files), and `--nonce`/`--variant`/`--aad` do not apply.
+
+secretstream is a streaming API, not a fixed file container: the chunk size (the
+encrypter's plaintext bytes per message) is NOT stored in the stream, so you must
+pass the `--chunk-size` that was used to encrypt (default 4096). A wrong chunk size
+misaligns the first message and fails authentication loudly rather than producing
+garbage. On an authentication or malformed/truncated-stream failure, `decrypt`
+deletes the `--out` file (if any) and exits 1.
+
 ## Testing
 
 ```
@@ -101,7 +128,10 @@ rejection; and the empty-message edge case. It also covers the FXS1 streaming la
 (header encode/decode and validation; round-trips at sizes around the chunk boundary
 for every variant; empty and exact-multiple framing; truncation and tamper
 detection) and reproduces the four cross-port FXS1 fixtures, the four AEAD encrypt
-fixtures, and the signet tag fixture.
+fixtures, and the signet tag fixture. It also decrypts the four libsodium
+secretstream fixtures in `../tests/secretstream/` (asserting plaintext and tag
+sequence) and checks tamper, wrong-chunk-size, short-header, and truncated-stream
+rejection.
 
 ## Poly1305 is a one-time MAC
 

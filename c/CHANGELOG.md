@@ -9,6 +9,31 @@ C-specific details. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
 
 ### Added
 
+- libsodium secretstream decrypt interop (`foxtrot/secretstream.h`,
+  `src/secretstream.c`): a decrypt-only ("pull") implementation of
+  `crypto_secretstream_xchacha20poly1305`. It adds no new cryptography, reusing the
+  existing ChaCha20 keystream, HChaCha20, and Poly1305; only libsodium's per-message
+  MAC framing and the rolling nonce/rekey state machine are new. The per-message MAC
+  pads the associated data UP to 16 bytes but pads the ciphertext by `mlen % 16` (the
+  remainder, not the usual pad-up) and uses a `64 + mlen` length field, matching
+  libsodium. New API: `foxtrot_secretstream_pull_init`, `foxtrot_secretstream_pull`,
+  `foxtrot_secretstream_pull_wipe` (the state struct is `foxtrot_secretstream_state`,
+  since C cannot share the name with the function), plus `HEADER_LEN`/`A_LEN`/tag
+  constants. The subkey is wiped. Hosted construction side (like `stream.c`), excluded
+  from the freestanding target; the primitives stay freestanding-safe.
+- `--format <fxs1|secretstream>` (default `fxs1`) and `--chunk-size <n>` (default 4096)
+  flags on the `foxtrot` CLI. `decrypt --format secretstream` reads a libsodium
+  secretstream file using `--key` and the matching `--chunk-size` (it reads the 24-byte
+  header, then fixed `chunk + A_LEN` byte messages, stopping at the FINAL tag);
+  `--nonce`/`--variant`/`--aad` do not apply. secretstream is a streaming API, not a
+  fixed file container, so the chunk size is told out of band; a wrong `--chunk-size`
+  misaligns the first message and fails authentication (exit 1, `--out` removed)
+  rather than silently misdecoding, and a stream ending before its FINAL message is a
+  truncation error. `encrypt --format secretstream` is an error (decrypt-only).
+- secretstream tests in `tests/test_foxtrot.c`: decrypt the `single`/`multi`/`rekey`/
+  `empty` fixtures (key `00..1f`) checking plaintext and the tag sequence, plus
+  tamper, wrong-chunk-size, and bad/short-header rejection. The existing tests stay
+  green.
 - FXS1 chunked streaming format (`foxtrot/stream.h`, `src/stream.c`): the STREAM
   construction over the existing one-shot ChaCha-Poly1305 primitive. A file is a
   9-byte header (`"FXS1" || variant || chunkSize=65536 u32 BE`) followed by 64 KiB

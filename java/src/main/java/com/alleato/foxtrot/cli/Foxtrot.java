@@ -4,6 +4,7 @@ import com.alleato.foxtrot.AuthenticationException;
 import com.alleato.foxtrot.ChaChaPoly1305;
 import com.alleato.foxtrot.ChaChaPoly1305.Variant;
 import com.alleato.foxtrot.MalformedStreamException;
+import com.alleato.foxtrot.SecretStream;
 import com.alleato.foxtrot.Stream;
 import com.alleato.foxtrot.Stream.StreamDecryptor;
 import com.alleato.foxtrot.Stream.StreamEncryptor;
@@ -49,10 +50,17 @@ public final class Foxtrot {
                               24 bytes (48 hex chars) for xchacha20           [required]
             --variant <name>  chacha8 | chacha12 | chacha20 | xchacha20       [default: chacha20]
             --aad <hex>       associated data, hex-encoded                    [default: empty]
+            --format <name>   fxs1 (default) | secretstream                   [default: fxs1]
+            --chunk-size <n>  secretstream message size, bytes (decrypt only) [default: 4096]
             --in <path>       input file                                      [default: stdin]
             --out <path>      output file                                     [default: stdout]
             -h, --help        print this help and exit
             --version         print the version and exit
+
+        INTEROP:
+            --format secretstream  decrypt a libsodium crypto_secretstream file (decrypt
+                                   only; needs --key and the --chunk-size used to encrypt;
+                                   --nonce/--variant/--aad do not apply).
 
         VARIANTS:
             chacha20    the standard ChaCha20-Poly1305 (RFC 8439)
@@ -101,6 +109,7 @@ public final class Foxtrot {
         }
 
         String keyHex = null, nonceHex = null, aadHex = null, variantName = null, inPath = null, outPath = null;
+        String formatName = null, chunkSizeStr = null;
         for (int i = 1; i < args.length; i++) {
             String flag = args[i];
             switch (flag) {
@@ -108,10 +117,50 @@ public final class Foxtrot {
                 case "--nonce" -> nonceHex = value(args, ++i, flag);
                 case "--aad" -> aadHex = value(args, ++i, flag);
                 case "--variant" -> variantName = value(args, ++i, flag);
+                case "--format" -> formatName = value(args, ++i, flag);
+                case "--chunk-size" -> chunkSizeStr = value(args, ++i, flag);
                 case "--in" -> inPath = value(args, ++i, flag);
                 case "--out" -> outPath = value(args, ++i, flag);
                 default -> throw new CliError("unknown option \"" + flag + "\"\n\n" + USAGE);
             }
+        }
+
+        // The libsodium secretstream interop path: decrypt only, key + chunk size, no
+        // nonce/variant/aad. (See SecretStream.)
+        if ("secretstream".equals(formatName)) {
+            if (encrypting) {
+                throw new CliError(
+                    "--format secretstream is decrypt-only (foxtrot does not produce secretstream files)");
+            }
+            if (keyHex == null) {
+                throw new CliError("--key is required");
+            }
+            byte[] ssKey = unhex(keyHex, "key");
+            if (ssKey.length != 32) {
+                throw new CliError("key must be 32 bytes, got " + ssKey.length);
+            }
+            int chunk;
+            if (chunkSizeStr == null) {
+                chunk = 4096;
+            } else {
+                try {
+                    chunk = Integer.parseInt(chunkSizeStr);
+                } catch (NumberFormatException e) {
+                    throw new CliError("--chunk-size must be a positive integer");
+                }
+                if (chunk <= 0) {
+                    throw new CliError("--chunk-size must be a positive integer");
+                }
+            }
+            try {
+                doDecryptSecretStream(ssKey, chunk, inPath, outPath);
+            } finally {
+                Arrays.fill(ssKey, (byte) 0);
+            }
+            return;
+        }
+        if (formatName != null && !formatName.equals("fxs1")) {
+            throw new CliError("unknown --format \"" + formatName + "\" (fxs1|secretstream)");
         }
 
         Variant variant = parseVariant(variantName);
@@ -250,8 +299,80 @@ public final class Foxtrot {
         }
     }
 
+    /**
+     * Decrypt a libsodium secretstream file (interop). Read the 24-byte header, then
+     * read fixed {@code chunk + A_LEN} byte messages, verify-and-decrypt each, and
+     * stop at the FINAL tag. The chunk size must match the encrypter; a wrong size
+     * fails the first message's authentication. On auth failure (or a truncated
+     * stream), delete any --out file and exit 1. The stream is truncated if it ends
+     * before a FINAL message.
+     */
+    private static void doDecryptSecretStream(byte[] key, int chunk, String inPath, String outPath)
+            throws CliError {
+        SecretStream.Pull pull = null;
+        try (InputStream in = openInput(inPath)) {
+            byte[] header = new byte[SecretStream.HEADER_LEN];
+            int got = readFill(in, header);
+            if (got < SecretStream.HEADER_LEN) {
+                throw new CliError("input is too short to contain a secretstream header");
+            }
+            try {
+                pull = new SecretStream.Pull(key, header);
+            } catch (MalformedStreamException e) {
+                throw new CliError("input is not a valid secretstream");
+            }
+
+            int segLen = chunk + SecretStream.A_LEN;
+            try (OutputStream out = openOutput(outPath)) {
+                byte[] buf = new byte[segLen];
+                while (true) {
+                    int n = readFill(in, buf);
+                    if (n == 0) {
+                        // Ran out of input before a FINAL message: truncated stream.
+                        out.flush();
+                        throw new StreamFailure("secretstream is truncated (no final message)");
+                    }
+                    byte[] message = n == buf.length ? buf : Arrays.copyOf(buf, n);
+                    SecretStream.Message msg;
+                    try {
+                        msg = pull.pull(message, new byte[0]);
+                    } catch (AuthenticationException e) {
+                        out.flush();
+                        throw new StreamFailure("authentication failed");
+                    } catch (MalformedStreamException e) {
+                        out.flush();
+                        throw new StreamFailure("input is not a valid secretstream");
+                    }
+                    out.write(msg.plaintext());
+                    if (msg.tag() == SecretStream.TAG_FINAL) {
+                        break;
+                    }
+                }
+                out.flush();
+            } catch (StreamFailure e) {
+                if (outPath != null) {
+                    deleteQuietly(outPath);
+                }
+                throw new CliError(e.getMessage());
+            }
+        } catch (IOException e) {
+            throw new CliError("io error: " + e.getMessage());
+        } finally {
+            if (pull != null) {
+                pull.wipe();
+            }
+        }
+    }
+
     /** Marker for an authentication failure inside decrypt, handled at the boundary. */
     private static final class AuthFailure extends IOException {
+    }
+
+    /** Carries a secretstream failure (auth or truncation) out to the --out cleanup. */
+    private static final class StreamFailure extends IOException {
+        StreamFailure(String message) {
+            super(message);
+        }
     }
 
     /** Read until {@code buf} is full or EOF; returns the number of bytes filled. */

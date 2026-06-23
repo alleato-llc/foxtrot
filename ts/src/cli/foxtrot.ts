@@ -19,6 +19,14 @@ import {
   HEADER_LEN,
 } from "../stream";
 import { AuthError, NonceLengthError, TAG_LEN, type Variant } from "../chacha20poly1305";
+import {
+  SecretStreamPull,
+  A_LEN as SS_A_LEN,
+  HEADER_LEN as SS_HEADER_LEN,
+  TAG_FINAL,
+  MalformedStreamError as SSMalformedStreamError,
+  AuthError as SSAuthError,
+} from "../secretstream";
 import { hexToBytes } from "../bytes";
 
 const VERSION = "0.1.0";
@@ -39,10 +47,17 @@ OPTIONS:
                       24 bytes (48 hex chars) for xchacha20           [required]
     --variant <name>  chacha8 | chacha12 | chacha20 | xchacha20       [default: chacha20]
     --aad <hex>       associated data, hex-encoded                    [default: empty]
+    --format <name>   fxs1 (default) | secretstream                   [default: fxs1]
+    --chunk-size <n>  secretstream message size, bytes (decrypt only) [default: 4096]
     --in <path>       input file                                      [default: stdin]
     --out <path>      output file                                     [default: stdout]
     -h, --help        print this help and exit
     --version         print the version and exit
+
+INTEROP:
+    --format secretstream  decrypt a libsodium crypto_secretstream file (decrypt
+                           only; needs --key and the --chunk-size used to encrypt;
+                           --nonce/--variant/--aad do not apply).
 
 VARIANTS:
     chacha20    the standard ChaCha20-Poly1305 (RFC 8439)
@@ -223,6 +238,84 @@ function doDecrypt(
   }
 }
 
+// Decrypt a libsodium secretstream file (interop). Read the 24-byte header, then
+// read fixed `chunk + A_LEN` byte messages, verify-and-decrypt each, and stop at
+// the FINAL tag. The chunk size must match the encrypter; a wrong size fails the
+// first message's authentication. On auth failure, delete any --out file. The
+// stream is truncated if it ends before a FINAL message.
+function doDecryptSecretstream(
+  key: Uint8Array,
+  chunk: number,
+  inPath: string | undefined,
+  outPath: string | undefined,
+): void {
+  const inFd = openReader(inPath);
+
+  const header = new Uint8Array(SS_HEADER_LEN);
+  const got = readFill(inFd, header);
+  if (got < SS_HEADER_LEN) {
+    closeIfFile(inFd);
+    fail("input is too short to contain a secretstream header");
+  }
+
+  let pull: SecretStreamPull;
+  try {
+    pull = new SecretStreamPull(key, header);
+  } catch (e) {
+    closeIfFile(inFd);
+    if (e instanceof SSMalformedStreamError) fail("input is not a valid secretstream");
+    throw e;
+  }
+
+  const outFd = openWriter(outPath);
+  const segLen = chunk + SS_A_LEN;
+  const buf = new Uint8Array(segLen);
+  const noAd = new Uint8Array(0);
+
+  const cleanup = (): void => {
+    closeIfFile(outFd);
+    if (outPath !== undefined) {
+      try {
+        unlinkSync(outPath);
+      } catch {
+        /* ignore */
+      }
+    }
+    closeIfFile(inFd);
+  };
+
+  try {
+    for (;;) {
+      const n = readFill(inFd, buf);
+      if (n === 0) {
+        // Ran out of input before a FINAL message: truncated stream.
+        cleanup();
+        fail("secretstream is truncated (no final message)");
+      }
+
+      let result: { plaintext: Uint8Array; tag: number };
+      try {
+        result = pull.pull(buf.subarray(0, n), noAd);
+      } catch (e) {
+        if (e instanceof SSAuthError) {
+          cleanup();
+          fail("authentication failed");
+        }
+        if (e instanceof SSMalformedStreamError) {
+          cleanup();
+          fail("input is not a valid secretstream");
+        }
+        throw e;
+      }
+      writeAll(outFd, result.plaintext);
+      if (result.tag === TAG_FINAL) break;
+    }
+  } finally {
+    closeIfFile(inFd);
+    closeIfFile(outFd);
+  }
+}
+
 function handleSetupError(e: unknown, variant: Variant): never {
   if (e instanceof NonceLengthError || e instanceof MalformedStreamError) {
     // MalformedStreamError carries the bad-nonce detail for the wrong-length case;
@@ -251,6 +344,8 @@ function main(argv: string[]): void {
   let nonceHex: string | undefined;
   let aadHex: string | undefined;
   let variant: Variant = "chacha20";
+  let format = "fxs1";
+  let chunkStr: string | undefined;
   let inPath: string | undefined;
   let outPath: string | undefined;
 
@@ -273,6 +368,8 @@ function main(argv: string[]): void {
         variant = v as Variant;
         break;
       }
+      case "--format": format = val(); break;
+      case "--chunk-size": chunkStr = val(); break;
       case "--in": inPath = val(); break;
       case "--out": outPath = val(); break;
       default: fail(`unknown option '${flag}'\n\n${USAGE}`);
@@ -280,9 +377,34 @@ function main(argv: string[]): void {
   }
 
   if (keyHex === undefined) fail("--key is required");
-  if (nonceHex === undefined) fail("--nonce is required");
   const key = hexToBytes(keyHex);
   if (key.length !== 32) fail(`key must be 32 bytes, got ${key.length}`);
+
+  // The libsodium secretstream interop path: decrypt only, key + chunk size, no
+  // nonce/variant/aad. (See ../secretstream.)
+  if (format === "secretstream") {
+    try {
+      if (encrypting) {
+        fail(
+          "--format secretstream is decrypt-only (foxtrot does not produce secretstream files)",
+        );
+      }
+      let chunk = 4096;
+      if (chunkStr !== undefined) {
+        chunk = Number(chunkStr);
+        if (!Number.isInteger(chunk) || chunk <= 0) {
+          fail("--chunk-size must be a positive integer");
+        }
+      }
+      doDecryptSecretstream(key, chunk, inPath, outPath);
+    } finally {
+      key.fill(0);
+    }
+    return;
+  }
+  if (format !== "fxs1") fail(`unknown --format '${format}' (fxs1|secretstream)`);
+
+  if (nonceHex === undefined) fail("--nonce is required");
   const nonce = hexToBytes(nonceHex);
   const aad = aadHex === undefined ? new Uint8Array(0) : hexToBytes(aadHex);
 

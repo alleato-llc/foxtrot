@@ -13,6 +13,7 @@
 #include "foxtrot/chacha.h"
 #include "foxtrot/chacha20poly1305.h"
 #include "foxtrot/poly1305.h"
+#include "foxtrot/secretstream.h"
 #include "foxtrot/stream.h"
 
 static int g_pass = 0, g_fail = 0;
@@ -682,6 +683,144 @@ static void test_fxs1_header(void) {
           "19. FXS1 wrong nonce length rejected");
 }
 
+/* ---- libsodium secretstream decrypt interop ---- */
+
+/* Read a file under tests/secretstream/ into buf (caller-owned, large enough).
+ * Returns the byte count, or (size_t)-1 if the file cannot be opened. The test
+ * working dir is c/, so the fixtures are at ../tests/secretstream/. */
+static size_t read_fixture(const char *name, uint8_t *buf, size_t cap) {
+    char path[256];
+    snprintf(path, sizeof path, "../tests/secretstream/%s", name);
+    FILE *f = fopen(path, "rb");
+    if (!f) return (size_t)-1;
+    size_t n = fread(buf, 1, cap, f);
+    int err = ferror(f);
+    fclose(f);
+    return err ? (size_t)-1 : n;
+}
+
+/* Drive the puller over a whole stream buffer of fixed chunk-size messages, like the
+ * CLI. Writes plaintext to out, records the tag sequence (up to tags_cap) in tags,
+ * and returns the plaintext length, or (size_t)-1 on any error (auth/malformed/no
+ * FINAL). The last tag recorded is the stream's final tag. */
+static size_t ss_decrypt(const uint8_t *key, size_t chunk, const uint8_t *stream,
+                         size_t slen, uint8_t *out, uint8_t *tags, size_t tags_cap,
+                         size_t *tag_count) {
+    if (slen < FOXTROT_SECRETSTREAM_HEADER_LEN) return (size_t)-1;
+    foxtrot_secretstream_state st;
+    if (foxtrot_secretstream_pull_init(&st, key, stream, FOXTROT_SECRETSTREAM_HEADER_LEN) !=
+        FOXTROT_OK)
+        return (size_t)-1;
+    size_t off = FOXTROT_SECRETSTREAM_HEADER_LEN, outlen = 0, ntags = 0;
+    size_t seg = chunk + FOXTROT_SECRETSTREAM_A_LEN;
+    int done = 0;
+    while (off < slen) {
+        size_t take = slen - off < seg ? slen - off : seg;
+        uint8_t tag = 0;
+        if (foxtrot_secretstream_pull(&st, stream + off, take, NULL, 0, out + outlen, &tag) !=
+            FOXTROT_OK) {
+            foxtrot_secretstream_pull_wipe(&st);
+            return (size_t)-1;
+        }
+        outlen += take - FOXTROT_SECRETSTREAM_A_LEN;
+        off += take;
+        if (ntags < tags_cap) tags[ntags++] = tag;
+        if (tag == FOXTROT_SECRETSTREAM_TAG_FINAL) {
+            done = 1;
+            break;
+        }
+    }
+    foxtrot_secretstream_pull_wipe(&st);
+    if (tag_count) *tag_count = ntags;
+    if (!done) return (size_t)-1; /* ran out before a FINAL message */
+    return outlen;
+}
+
+/* The shared fixture key: 00..1f. */
+static const uint8_t SS_KEY[32] = {
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+    0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f};
+
+/* 20. Decrypt each libsodium fixture, checking the plaintext and the tag sequence. */
+static void test_secretstream_fixtures(void) {
+    struct {
+        const char *name;
+        size_t chunk;
+        size_t ntags;
+        uint8_t tags[4];
+    } cases[] = {
+        {"single", 4096, 1, {0x03, 0, 0, 0}},
+        {"empty", 4096, 1, {0x03, 0, 0, 0}},
+        {"multi", 64, 4, {0x00, 0x00, 0x00, 0x03}},
+        {"rekey", 64, 4, {0x00, 0x02, 0x00, 0x03}},
+    };
+    uint8_t ss[1024], pt[512], out[512], tags[8];
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        char ssname[64], ptname[64];
+        snprintf(ssname, sizeof ssname, "%s.ss", cases[i].name);
+        snprintf(ptname, sizeof ptname, "%s.pt", cases[i].name);
+        size_t slen = read_fixture(ssname, ss, sizeof ss);
+        size_t plen = read_fixture(ptname, pt, sizeof pt);
+        if (slen == (size_t)-1 || plen == (size_t)-1) {
+            check(0, cases[i].name);
+            continue;
+        }
+        size_t ntags = 0;
+        size_t got = ss_decrypt(SS_KEY, cases[i].chunk, ss, slen, out, tags, sizeof tags, &ntags);
+        int ok = got == plen && memcmp(out, pt, plen) == 0 && ntags == cases[i].ntags &&
+                 memcmp(tags, cases[i].tags, ntags) == 0 &&
+                 tags[ntags - 1] == FOXTROT_SECRETSTREAM_TAG_FINAL;
+        check(ok, cases[i].name);
+    }
+}
+
+/* 21. A flipped byte in any message fails authentication. */
+static void test_secretstream_tamper(void) {
+    uint8_t ss[1024], out[512], tags[8];
+    size_t slen = read_fixture("multi.ss", ss, sizeof ss);
+    if (slen == (size_t)-1) {
+        check(0, "21. secretstream tamper");
+        return;
+    }
+    /* Flip a byte in the first message body (just past the 24-byte header). */
+    ss[FOXTROT_SECRETSTREAM_HEADER_LEN + 5] ^= 0x01;
+    size_t got = ss_decrypt(SS_KEY, 64, ss, slen, out, tags, sizeof tags, NULL);
+    check(got == (size_t)-1, "21. secretstream tampered message rejected");
+}
+
+/* 22. A wrong chunk size misaligns the first message and fails (not a silent
+ * misdecode). */
+static void test_secretstream_wrong_chunk(void) {
+    uint8_t ss[1024], out[512], tags[8];
+    size_t slen = read_fixture("multi.ss", ss, sizeof ss);
+    if (slen == (size_t)-1) {
+        check(0, "22. secretstream wrong chunk");
+        return;
+    }
+    size_t got = ss_decrypt(SS_KEY, 4096, ss, slen, out, tags, sizeof tags, NULL);
+    check(got == (size_t)-1, "22. secretstream wrong chunk size rejected");
+}
+
+/* 23. A bad/short header is a malformed-stream error. */
+static void test_secretstream_bad_header(void) {
+    foxtrot_secretstream_state st;
+    uint8_t header[FOXTROT_SECRETSTREAM_HEADER_LEN] = {0};
+    /* A header of the wrong length is rejected by init. */
+    int ok = foxtrot_secretstream_pull_init(&st, SS_KEY, header, 23) == FOXTROT_ERR_MALFORMED &&
+             foxtrot_secretstream_pull_init(&st, SS_KEY, header, 0) == FOXTROT_ERR_MALFORMED;
+    /* A short message (below A_LEN) is also malformed. */
+    if (foxtrot_secretstream_pull_init(&st, SS_KEY, header, FOXTROT_SECRETSTREAM_HEADER_LEN) ==
+        FOXTROT_OK) {
+        uint8_t tiny[4] = {0}, out[1], tag = 0;
+        ok = ok && foxtrot_secretstream_pull(&st, tiny, sizeof tiny, NULL, 0, out, &tag) ==
+                       FOXTROT_ERR_MALFORMED;
+        foxtrot_secretstream_pull_wipe(&st);
+    } else {
+        ok = 0;
+    }
+    check(ok, "23. secretstream bad/short header rejected");
+}
+
 int main(void) {
     test_chacha20_block();
     test_chacha20_encrypt();
@@ -703,6 +842,10 @@ int main(void) {
     test_fxs1_update_independence();
     test_fxs1_truncation_tamper();
     test_fxs1_header();
+    test_secretstream_fixtures();
+    test_secretstream_tamper();
+    test_secretstream_wrong_chunk();
+    test_secretstream_bad_header();
 
     printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

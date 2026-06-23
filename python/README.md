@@ -105,6 +105,32 @@ with `foxtrot: authentication failed`. This FXS1 format is a cross-port contract
 port's output decrypts with any other port's CLI. (It replaces the earlier bare
 `ciphertext || tag` layout; the per-chunk crypto still matches the RFC vectors.)
 
+### libsodium secretstream interop (decrypt only)
+
+`foxtrot decrypt --format secretstream` reads files produced by libsodium's
+`crypto_secretstream_xchacha20poly1305`. This is interop, not a foxtrot format: it
+adds no new cryptography (it reuses HChaCha20, the ChaCha20 keystream, and the
+incremental Poly1305) and foxtrot does NOT produce secretstream files, so
+`encrypt --format secretstream` is an error.
+
+```
+foxtrot decrypt --format secretstream --key <hex> --chunk-size <N> [--in <path>] [--out <path>]
+```
+
+`--format` is `fxs1` (default) or `secretstream`. For secretstream only `--key` is
+used; `--nonce`, `--variant`, and `--aad` do not apply. secretstream is a streaming
+API, not a fixed file container: it defines a 24-byte header and a sequence of
+messages but not how a file lays them out. The CLI assumes fixed-size messages, so
+`--chunk-size <N>` (default 4096) is the plaintext size each message was encrypted
+with, supplied out of band. A wrong `--chunk-size` misaligns the first message and
+fails authentication (loud, not silent), so it is not guessed. On auth failure or a
+stream that ends before its FINAL message, `decrypt` writes nothing further, deletes
+any `--out` file, and exits 1.
+
+The library entry point is `foxtrot.secretstream.SecretStreamPull(key, header)` with
+`pull(message, ad=b"") -> (plaintext, tag)`; it raises `MalformedStreamError` on a
+bad header or short message and `AuthError` on a tag mismatch.
+
 `signet` is the Poly1305 one-time MAC tool:
 
 ```

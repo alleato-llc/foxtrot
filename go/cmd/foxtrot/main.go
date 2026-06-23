@@ -17,11 +17,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"syscall"
 
 	"github.com/alleato-llc/foxtrot/go/chacha20poly1305"
 	"github.com/alleato-llc/foxtrot/go/internal/wipe"
+	"github.com/alleato-llc/foxtrot/go/secretstream"
 )
 
 const version = "0.1.0"
@@ -41,6 +43,8 @@ OPTIONS:
                       24 bytes (48 hex chars) for xchacha20           [required]
     --variant <name>  chacha8 | chacha12 | chacha20 | xchacha20       [default: chacha20]
     --aad <hex>       associated data, hex-encoded                    [default: empty]
+    --format <name>   fxs1 (default) | secretstream                   [default: fxs1]
+    --chunk-size <n>  secretstream message size, bytes (decrypt only) [default: 4096]
     --in <path>       input file                                      [default: stdin]
     --out <path>      output file                                     [default: stdout]
     -h, --help        print this help and exit
@@ -51,6 +55,14 @@ VARIANTS:
     xchacha20   24-byte nonce (safe to pick at random); standard, draft-verified
     chacha12    reduced-round speed variant; nonstandard, no official vectors
     chacha8     reduced-round speed variant; nonstandard, no official vectors
+
+FORMATS:
+    fxs1            the foxtrot FXS1 chunked streaming format (default)
+    secretstream    decrypt a libsodium crypto_secretstream file (decrypt only;
+                    needs --key and the --chunk-size used to encrypt; no
+                    --nonce / --variant / --aad). secretstream is a streaming
+                    API, not a fixed container, so the chunk size is out of band:
+                    a wrong --chunk-size fails authentication.
 
 The output is the FXS1 chunked streaming format: a 9-byte header followed by
 64 KiB plaintext chunks, each authenticated. Large files encrypt and decrypt in
@@ -91,6 +103,7 @@ func run(args []string) error {
 	}
 
 	var keyHex, nonceHex, aadHex, variantName, inPath, outPath string
+	var formatName, chunkStr string
 	rest := args[1:]
 	for i := 0; i < len(rest); i++ {
 		flag := rest[i]
@@ -111,6 +124,10 @@ func run(args []string) error {
 			aadHex, err = val()
 		case "--variant":
 			variantName, err = val()
+		case "--format":
+			formatName, err = val()
+		case "--chunk-size":
+			chunkStr, err = val()
 		case "--in":
 			inPath, err = val()
 		case "--out":
@@ -123,16 +140,19 @@ func run(args []string) error {
 		}
 	}
 
-	variant, err := parseVariant(variantName)
-	if err != nil {
-		return err
+	// The output format. secretstream is libsodium interop (decrypt only) and
+	// takes a different validation path: it needs --key and --chunk-size, but no
+	// --nonce / --variant / --aad.
+	switch formatName {
+	case "", "fxs1":
+		formatName = "fxs1"
+	case "secretstream":
+	default:
+		return fmt.Errorf("unknown --format %q (fxs1|secretstream)", formatName)
 	}
 
 	if keyHex == "" {
 		return fmt.Errorf("--key is required")
-	}
-	if nonceHex == "" {
-		return fmt.Errorf("--nonce is required")
 	}
 	keyB, err := unhex(keyHex)
 	if err != nil {
@@ -146,6 +166,32 @@ func run(args []string) error {
 	if len(keyB) != 32 {
 		return fmt.Errorf("key must be 32 bytes, got %d", len(keyB))
 	}
+	var key [32]byte
+	copy(key[:], keyB)
+	defer wipe.Bytes(key[:])
+
+	if formatName == "secretstream" {
+		if encrypting {
+			return fmt.Errorf("--format secretstream is decrypt-only (foxtrot does not produce secretstream files)")
+		}
+		chunk := 4096
+		if chunkStr != "" {
+			chunk, err = strconv.Atoi(chunkStr)
+			if err != nil || chunk <= 0 {
+				return fmt.Errorf("--chunk-size must be a positive integer")
+			}
+		}
+		return doDecryptSecretStream(&key, chunk, inPath, outPath)
+	}
+
+	variant, err := parseVariant(variantName)
+	if err != nil {
+		return err
+	}
+
+	if nonceHex == "" {
+		return fmt.Errorf("--nonce is required")
+	}
 	nonce, err := unhex(nonceHex)
 	if err != nil {
 		return fmt.Errorf("nonce: %w", err)
@@ -156,9 +202,6 @@ func run(args []string) error {
 			return fmt.Errorf("aad: %w", err)
 		}
 	}
-	var key [32]byte
-	copy(key[:], keyB)
-	defer wipe.Bytes(key[:])
 
 	if encrypting {
 		return doEncrypt(variant, &key, nonce, aad, inPath, outPath)
@@ -329,6 +372,82 @@ func doDecrypt(variant chacha20poly1305.Variant, key *[32]byte, nonce, aad []byt
 		}
 		current, next = next, current
 		curLen = nextLen
+	}
+
+	if err := writer.Flush(); err != nil {
+		return fmt.Errorf("writing output: %w", err)
+	}
+	if outFile != nil {
+		if err := outFile.Close(); err != nil {
+			return fmt.Errorf("writing output: %w", err)
+		}
+	}
+	return nil
+}
+
+// doDecryptSecretStream decrypts a libsodium secretstream file (interop). It
+// reads the 24-byte header, then reads fixed chunk + ALen byte messages,
+// verify-and-decrypts each, and stops at the FINAL tag. The chunk size must
+// match the encrypter; a wrong size fails the first message's authentication. On
+// auth failure or truncation, it deletes any --out file. The stream is truncated
+// if it ends before a FINAL message.
+func doDecryptSecretStream(key *[32]byte, chunk int, inPath, outPath string) error {
+	reader, closeR, err := openReader(inPath)
+	if err != nil {
+		return err
+	}
+	defer closeR()
+
+	var header [secretstream.HeaderLen]byte
+	got, err := readFill(reader, header[:])
+	if err != nil {
+		return fmt.Errorf("reading input: %w", err)
+	}
+	if got < secretstream.HeaderLen {
+		return fmt.Errorf("input is too short to contain a secretstream header")
+	}
+	pull, err := secretstream.NewPull(key, header[:])
+	if err != nil {
+		return fmt.Errorf("input is not a valid secretstream")
+	}
+	defer pull.Wipe()
+
+	writer, outFile, err := openWriter(outPath)
+	if err != nil {
+		return err
+	}
+
+	fail := func(msg string) error {
+		if outFile != nil {
+			outFile.Close()
+			if outPath != "" {
+				os.Remove(outPath)
+			}
+		}
+		return fmt.Errorf("%s", msg)
+	}
+
+	segLen := chunk + secretstream.ALen
+	buf := make([]byte, segLen)
+	for {
+		n, err := readFill(reader, buf)
+		if err != nil {
+			return fmt.Errorf("reading input: %w", err)
+		}
+		if n == 0 {
+			// Ran out of input before a FINAL message: truncated stream.
+			return fail("secretstream is truncated (no final message)")
+		}
+		plaintext, tag, perr := pull.Pull(buf[:n], nil)
+		if perr != nil {
+			return fail("authentication failed")
+		}
+		if _, werr := writer.Write(plaintext); werr != nil {
+			return fmt.Errorf("writing output: %w", werr)
+		}
+		if tag == secretstream.TagFinal {
+			break
+		}
 	}
 
 	if err := writer.Flush(); err != nil {

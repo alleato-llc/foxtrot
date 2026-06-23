@@ -9,6 +9,23 @@ the C++-specific details. Format: [Keep a Changelog](https://keepachangelog.com/
 
 ### Added
 
+- libsodium `crypto_secretstream_xchacha20poly1305` decrypt interop
+  (`foxtrot::secretstream`): `SecretStreamPull::make(key, header)` and
+  `pull(message, ad)` reproduce libsodium's per-message framing and rolling
+  nonce/rekey state machine on top of the existing ChaCha20 keystream and
+  incremental Poly1305 (no new cryptography). Decrypt-only: foxtrot does not produce
+  secretstream files. secretstream is a streaming API, not a fixed file container, so
+  the caller supplies the chunk size out of band; a wrong chunk size fails
+  authentication (loud, not silent). The subkey is wiped on destruction.
+- `foxtrot decrypt --format secretstream` with `--chunk-size <N>` (default 4096):
+  reads the 24-byte header, pulls fixed `chunk + 17` byte messages until FINAL,
+  removes any `--out` file and exits 1 on authentication failure or truncation.
+  `encrypt --format secretstream` is rejected (decrypt-only). The new `--format`
+  flag defaults to `fxs1`; the fxs1 path, other flags, `--version`, `--help`, and key
+  wipe/mlock are unchanged, and `signet` is untouched.
+- secretstream tests: decrypt the `single`/`multi`/`rekey`/`empty` fixtures from
+  `../tests/secretstream/` (asserting plaintext and tag sequences), plus tamper
+  rejection, wrong-chunk-size rejection, and short-header rejection.
 - FXS1 chunked streaming format (`foxtrot::stream`): `encode_header`/`decode_header`,
   `StreamEncryptor` (`header`/`update`/`finalize`), and `StreamDecryptor`
   (`decrypt_chunk`). A file is a 9-byte header (`"FXS1" || variant || chunkSize u32

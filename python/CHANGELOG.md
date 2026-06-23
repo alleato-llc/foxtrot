@@ -10,6 +10,27 @@ records the Python-specific details. Format:
 
 ### Added
 
+- `foxtrot.secretstream`: decrypt-only interop with libsodium's
+  `crypto_secretstream_xchacha20poly1305`. A `SecretStreamPull(key, header)` class
+  with `pull(message, ad=b"") -> (plaintext, tag)` reuses the existing HChaCha20,
+  ChaCha20 keystream, and incremental Poly1305; only the libsodium per-message
+  framing and the rolling nonce / rekey state machine are new. Exports `HEADER_LEN`
+  (24), `A_LEN` (17), the `TAG_*` constants, `MalformedStreamError`, and `AuthError`.
+  This adds no new cryptography and foxtrot does not produce secretstream files. The
+  per-message MAC pads associated data up to a 16-byte boundary but pads the
+  ciphertext by `mlen % 16` (the remainder), with length field `64 + mlen`, matching
+  libsodium.
+- The `foxtrot` CLI gains `--format <fxs1|secretstream>` (default `fxs1`) and
+  `--chunk-size <N>` (default 4096). `decrypt --format secretstream` reads a 24-byte
+  header then fixed `chunk + 17`-byte messages, verifies and decrypts each, and stops
+  at the FINAL tag; an input that ends before FINAL is a truncated-stream error and a
+  wrong `--chunk-size` fails authentication (loud, not silent). On auth failure it
+  deletes any `--out` file and exits 1. `encrypt --format secretstream` is an error
+  (decrypt-only). The fxs1 path, other flags, `--help`, `--version`, key wiping, and
+  `signet` are unchanged.
+- secretstream tests (`tests/test_secretstream.py`): decrypt the cross-port libsodium
+  fixtures (`single`/`multi`/`rekey`/`empty`) asserting plaintext and the tag
+  sequence, plus tamper, wrong-chunk-size, bad-header, and short-message rejection.
 - `foxtrot.stream`: the FXS1 chunked streaming format (the STREAM construction over
   the existing one-shot AEAD). It exports `encode_header`/`decode_header`,
   `StreamEncryptor` (with a `header` property and `update`/`finalize`),

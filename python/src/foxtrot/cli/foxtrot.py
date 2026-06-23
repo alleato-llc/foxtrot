@@ -25,6 +25,7 @@ from ..stream import (
     StreamEncryptor,
 )
 from ..chacha20poly1305 import TAG_SIZE
+from .. import secretstream as ss
 
 VERSION = "0.1.0"
 
@@ -43,10 +44,17 @@ OPTIONS:
                       24 bytes (48 hex chars) for xchacha20           [required]
     --variant <name>  chacha8 | chacha12 | chacha20 | xchacha20       [default: chacha20]
     --aad <hex>       associated data, hex-encoded                    [default: empty]
+    --format <name>   fxs1 (default) | secretstream                   [default: fxs1]
+    --chunk-size <n>  secretstream message size, bytes (decrypt only) [default: 4096]
     --in <path>       input file                                      [default: stdin]
     --out <path>      output file                                     [default: stdout]
     -h, --help        print this help and exit
     --version         print the version and exit
+
+INTEROP:
+    --format secretstream  decrypt a libsodium crypto_secretstream file (decrypt
+                           only; needs --key and the --chunk-size used to encrypt;
+                           --nonce/--variant/--aad do not apply).
 
 VARIANTS:
     chacha20    the standard ChaCha20-Poly1305 (RFC 8439)
@@ -71,6 +79,8 @@ _VARIANTS = {
 _READ_SIZE = CHUNK_SIZE
 # A full ciphertext segment on disk is one chunk plus its 16-byte tag.
 _SEGMENT_SIZE = CHUNK_SIZE + TAG_SIZE
+# Default secretstream message (chunk) size, in bytes, for --format secretstream.
+_DEFAULT_SS_CHUNK = 4096
 
 
 class _CliError(Exception):
@@ -89,6 +99,16 @@ def _wipe(buf: bytearray) -> None:
     """Best-effort overwrite of a mutable secret buffer."""
     for i in range(len(buf)):
         buf[i] = 0
+
+
+def _parse_chunk_size(value: str) -> int:
+    try:
+        n = int(value)
+    except ValueError:
+        raise _CliError("--chunk-size must be a positive integer")
+    if n <= 0:
+        raise _CliError("--chunk-size must be a positive integer")
+    return n
 
 
 def _parse_variant(name: str) -> Variant:
@@ -218,6 +238,61 @@ def _do_decrypt(variant, key, nonce, aad, in_path, out_path) -> None:
             writer.close()
 
 
+def _do_decrypt_secretstream(key, chunk_size, in_path, out_path) -> None:
+    """Decrypt a libsodium secretstream file (interop). Read the 24-byte header,
+    then read fixed chunk + A_LEN byte messages, verify-and-decrypt each, and stop
+    at the FINAL tag. The chunk size must match the encrypter; a wrong size fails
+    the first message's authentication. On auth failure, delete any --out file. The
+    stream is truncated if it ends before a FINAL message."""
+    reader, close_reader = _open_reader(in_path)
+    writer = None
+    close_writer = False
+    puller = None
+    try:
+        header = _read_fill(reader, ss.HEADER_LEN)
+        if len(header) < ss.HEADER_LEN:
+            raise _CliError("input is too short to contain a secretstream header")
+
+        try:
+            puller = ss.SecretStreamPull(bytes(key), header)
+        except ss.MalformedStreamError:
+            raise _CliError("input is not a valid secretstream")
+
+        writer, close_writer = _open_writer(out_path)
+        seg_len = chunk_size + ss.A_LEN
+        while True:
+            message = _read_fill(reader, seg_len)
+            if not message:
+                # Ran out of input before a FINAL message: truncated stream.
+                raise _AuthFailure("secretstream is truncated (no final message)")
+            try:
+                plaintext, tag = puller.pull(message, b"")
+            except (ss.AuthError, ss.MalformedStreamError):
+                raise _AuthFailure("authentication failed")
+            writer.write(plaintext)
+            if tag == ss.TAG_FINAL:
+                break
+        writer.flush()
+    except _AuthFailure as e:
+        # Verify-before-emit (or truncation): remove any partial --out file.
+        if writer is not None and close_writer:
+            writer.close()
+            close_writer = False
+        if out_path:
+            try:
+                os.remove(out_path)
+            except OSError:
+                pass
+        raise _CliError(str(e))
+    finally:
+        if puller is not None:
+            puller.close()
+        if close_reader:
+            reader.close()
+        if writer is not None and close_writer:
+            writer.close()
+
+
 def _nonce_error(variant: Variant) -> _CliError:
     n = variant.nonce_size()
     return _CliError(
@@ -245,6 +320,8 @@ def _run(args: list[str]) -> None:
         raise _CliError(f'unknown command "{cmd}"\n\n{USAGE}')
 
     key_hex = nonce_hex = aad_hex = variant_name = in_path = out_path = ""
+    format_name = ""
+    chunk_str = ""
     rest = args[1:]
     i = 0
     while i < len(rest):
@@ -265,6 +342,10 @@ def _run(args: list[str]) -> None:
             aad_hex = val()
         elif flag == "--variant":
             variant_name = val()
+        elif flag == "--format":
+            format_name = val()
+        elif flag == "--chunk-size":
+            chunk_str = val()
         elif flag == "--in":
             in_path = val()
         elif flag == "--out":
@@ -272,6 +353,34 @@ def _run(args: list[str]) -> None:
         else:
             raise _CliError(f'unknown option "{flag}"\n\n{USAGE}')
         i += 1
+
+    # The libsodium secretstream interop path: decrypt only, key + chunk size, no
+    # nonce/variant/aad. (See foxtrot.secretstream.)
+    if format_name == "secretstream":
+        if encrypting:
+            raise _CliError(
+                "--format secretstream is decrypt-only "
+                "(foxtrot does not produce secretstream files)"
+            )
+        if not key_hex:
+            raise _CliError("--key is required")
+        try:
+            # Hold the key in a mutable buffer so it can be wiped after use.
+            key = bytearray(_unhex(key_hex))
+        except ValueError as e:
+            raise _CliError(f"key: {e}")
+        if len(key) != 32:
+            raise _CliError(f"key must be 32 bytes, got {len(key)}")
+        chunk_size = (
+            _DEFAULT_SS_CHUNK if chunk_str == "" else _parse_chunk_size(chunk_str)
+        )
+        try:
+            _do_decrypt_secretstream(key, chunk_size, in_path, out_path)
+        finally:
+            _wipe(key)
+        return
+    if format_name not in ("", "fxs1"):
+        raise _CliError(f'unknown --format "{format_name}" (fxs1|secretstream)')
 
     variant = _parse_variant(variant_name)
 

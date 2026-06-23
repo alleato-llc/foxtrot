@@ -11,11 +11,13 @@ import qualified Data.ByteString        as B
 import qualified Data.ByteString.Char8  as BC
 import           Data.IORef
 import           Data.List              (nub)
+import           Data.Word              (Word8)
 import           System.Exit            (exitFailure)
 
 import qualified Foxtrot.ChaCha         as C
 import qualified Foxtrot.ChaChaPoly1305 as A
 import qualified Foxtrot.Poly1305       as P
+import qualified Foxtrot.SecretStream   as SS
 import qualified Foxtrot.Stream         as S
 
 main :: IO ()
@@ -281,6 +283,46 @@ runTests check = do
   -- signet tag fixture.
   check "signet tag fixture" (toHex (P.mac fk fpt) == "83cd6bfd223adbc282d0066c8cc53223")
 
+  -- 15. libsodium secretstream decrypt interop. The fixtures live in
+  -- tests/secretstream/, read at runtime relative to the cabal test working
+  -- directory (haskell/). The shared key is 00 01 .. 1f.
+  let ssKey = h "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      ssDir = "../tests/secretstream/"
+  -- 15a-d. Decrypt each fixture: plaintext matches and the tag sequence is as
+  -- documented (the last is FINAL).
+  let ssCheck name chunk wantTags = do
+        ss <- B.readFile (ssDir ++ name ++ ".ss")
+        pt <- B.readFile (ssDir ++ name ++ ".pt")
+        case decryptSecretStream ssKey chunk ss of
+          Left e -> check ("15. " ++ name ++ ": " ++ e) False
+          Right (gotPt, gotTags) -> do
+            check ("15. " ++ name ++ " plaintext") (gotPt == pt)
+            check ("15. " ++ name ++ " tags") (gotTags == wantTags)
+  ssCheck "single" 4096 [SS.tagFinal]
+  ssCheck "multi"  64   [SS.tagMessage, SS.tagMessage, SS.tagMessage, SS.tagFinal]
+  ssCheck "rekey"  64   [SS.tagMessage, SS.tagRekey, SS.tagMessage, SS.tagFinal]
+  ssCheck "empty"  4096 [SS.tagFinal]
+
+  -- 15e. A flipped byte in a message fails authentication.
+  multiSs <- B.readFile (ssDir ++ "multi.ss")
+  let tamperedSs = flipAt (24 + 5) multiSs -- a byte past the 24-byte header
+  check "15e. secretstream tampered byte rejected"
+    (isLeft (decryptSecretStream ssKey 64 tamperedSs))
+
+  -- 15f. A wrong chunk size misaligns the first message and fails loudly.
+  check "15f. secretstream wrong chunk size rejected"
+    (isLeft (decryptSecretStream ssKey 128 multiSs))
+
+  -- 15g. A short/bad header is a malformed-stream error (initPull rejects it).
+  check "15g. secretstream short header rejected"
+    (isLeft (SS.initPull ssKey (B.take 10 multiSs)))
+
+  -- 15h. EOF before a FINAL message is a truncated stream (drop the last
+  -- message of the 4-message multi fixture).
+  let truncSs = B.take (24 + 3 * (64 + SS.aLen)) multiSs
+  check "15h. secretstream truncated stream rejected"
+    (isLeft (decryptSecretStream ssKey 64 truncSs))
+
 isLeft :: Either a b -> Bool
 isLeft (Left _) = True
 isLeft _        = False
@@ -332,6 +374,40 @@ streamDecryptPure variant key nonce aad file =
              if isLast
                then Right (B.concat (reverse (pt : acc)))
                else go subkey header segLen (counter + 1) rest (pt : acc)
+
+-- Decrypt a whole fixed-chunk secretstream file (the test driver, mirroring the
+-- CLI): read the 24-byte header, init the puller, then read chunk+aLen byte
+-- messages, threading the state, until the FINAL tag. An empty read before
+-- FINAL is a truncated stream.
+decryptSecretStream :: B.ByteString -> Int -> B.ByteString
+                    -> Either String (B.ByteString, [Word8])
+decryptSecretStream key chunk file =
+  let (header, body) = B.splitAt SS.headerLen file
+  in if B.length header < SS.headerLen
+       then Left "short header"
+       else do
+         st <- SS.initPull key header
+         go st (chunk + SS.aLen) body [] []
+  where
+    go st segLen remaining accPt accTags
+      | B.null remaining = Left "truncated (no final message)"
+      | otherwise =
+          let (msg, rest) = B.splitAt segLen remaining
+          in do
+            (pt, tag, st') <- SS.pull st msg B.empty
+            let accPt'   = pt : accPt
+                accTags' = tag : accTags
+            if tag == SS.tagFinal
+              then Right (B.concat (reverse accPt'), reverse accTags')
+              else go st' segLen rest accPt' accTags'
+
+-- Flip the low bit of the byte at index i (for tamper tests).
+flipAt :: Int -> B.ByteString -> B.ByteString
+flipAt i bs =
+  let (a, b) = B.splitAt i bs
+  in case B.uncons b of
+       Nothing       -> bs
+       Just (x, rest) -> a `B.append` B.cons (x `xor` 1) rest
 
 flipByte0 :: B.ByteString -> B.ByteString
 flipByte0 bs

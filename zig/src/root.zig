@@ -8,6 +8,7 @@ pub const chacha = @import("chacha.zig");
 pub const poly1305 = @import("poly1305.zig");
 pub const chacha20poly1305 = @import("chacha20poly1305.zig");
 pub const stream = @import("stream.zig");
+pub const secretstream = @import("secretstream.zig");
 
 pub const Variant = chacha20poly1305.Variant;
 pub const Error = chacha20poly1305.Error;

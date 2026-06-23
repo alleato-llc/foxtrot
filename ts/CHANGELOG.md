@@ -25,6 +25,27 @@ is the master table.
 
 ### Added
 
+- Decrypt-only interop with libsodium's `crypto_secretstream_xchacha20poly1305`
+  (`src/secretstream.ts`): a `SecretStreamPull` class (`new (key, header)`,
+  `pull(message, ad)` returning `{ plaintext, tag }`) plus the `HEADER_LEN`/`A_LEN`/
+  `TAG_MESSAGE`/`TAG_PUSH`/`TAG_REKEY`/`TAG_FINAL` constants, an `AuthError`, and a
+  `MalformedStreamError`. It adds no new cryptography: it reuses the existing
+  `hchacha20`, ChaCha20 keystream (20-round `block`/`apply`), and incremental
+  `Poly1305`, with a constant-time tag compare; only libsodium's per-message MAC
+  framing and the rolling-nonce/rekey state machine are new. The per-message MAC
+  pads the associated data up to 16 bytes but pads the ciphertext by `mlen % 16`
+  (the remainder, verified against libsodium), with the length field `64 + mlen`.
+  The `foxtrot` CLI gains `--format <fxs1|secretstream>` (default `fxs1`) and
+  `--chunk-size <N>` (default 4096): `decrypt --format secretstream` reads the
+  24-byte header then fixed `chunk + A_LEN` byte messages, stops at `TAG_FINAL`,
+  treats EOF before `FINAL` as a truncated stream, and on authentication failure
+  deletes any `--out` file and exits 1. `encrypt --format secretstream` is an error
+  (decrypt-only; foxtrot does not produce secretstream files). secretstream is a
+  streaming API, not a fixed file container, so the chunk size is supplied out of
+  band; a wrong `--chunk-size` misaligns the first message and fails loudly.
+  Verified against real-libsodium fixtures in `src/secretstream.test.ts`. The FXS1
+  path, the other CLI flags, `--version`/`--help`, the key wipe, and `signet` are
+  unchanged.
 - The FXS1 chunked streaming format (`src/stream.ts`): `StreamEncryptor` (header
   via the `header` property, `update`/`finalize`) and `StreamDecryptor`
   (`decryptChunk`), built on the existing one-shot `seal`/`open` per chunk, plus

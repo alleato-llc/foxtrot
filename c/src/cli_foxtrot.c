@@ -8,7 +8,11 @@
  * encrypt writes the header then each chunk's ct || tag as it is sealed, and decrypt
  * verifies each chunk before releasing its plaintext. The Rust, Go, and TypeScript
  * foxtrot CLIs use the identical format and variants, so their outputs decrypt across
- * all ports. */
+ * all ports.
+ *
+ * --format secretstream adds DECRYPT-ONLY interop with libsodium's
+ * crypto_secretstream_xchacha20poly1305 (see foxtrot/secretstream.h). It needs --key
+ * and the --chunk-size used to encrypt; foxtrot does not produce secretstream files. */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,6 +20,7 @@
 #include <sys/mman.h>
 
 #include "foxtrot/chacha20poly1305.h"
+#include "foxtrot/secretstream.h"
 #include "foxtrot/stream.h"
 
 #include "secmem.h"
@@ -38,10 +43,17 @@ static const char *USAGE =
     "                      24 bytes (48 hex chars) for xchacha20           [required]\n"
     "    --variant <name>  chacha8 | chacha12 | chacha20 | xchacha20       [default: chacha20]\n"
     "    --aad <hex>       associated data, hex-encoded                    [default: empty]\n"
+    "    --format <name>   fxs1 (default) | secretstream                   [default: fxs1]\n"
+    "    --chunk-size <n>  secretstream message size, bytes (decrypt only) [default: 4096]\n"
     "    --in <path>       input file                                      [default: stdin]\n"
     "    --out <path>      output file                                     [default: stdout]\n"
     "    -h, --help        print this help and exit\n"
     "    --version         print the version and exit\n"
+    "\n"
+    "INTEROP:\n"
+    "    --format secretstream  decrypt a libsodium crypto_secretstream file (decrypt\n"
+    "                           only; needs --key and the --chunk-size used to encrypt;\n"
+    "                           --nonce/--variant/--aad do not apply).\n"
     "\n"
     "VARIANTS:\n"
     "    chacha20    the standard ChaCha20-Poly1305 (RFC 8439)\n"
@@ -272,6 +284,69 @@ done:
     return rc;
 }
 
+/* Decrypt a libsodium secretstream file (interop; see foxtrot/secretstream.h). Read
+ * the 24-byte header, init the puller, then read fixed chunk + A_LEN byte messages,
+ * verify-and-decrypt each, and stop at the FINAL tag. The chunk size must match the
+ * encrypter; a wrong size misaligns the first message and fails authentication. On
+ * auth failure the caller (main) removes any --out file. The stream is truncated if
+ * it ends before a FINAL message. Decrypt only. */
+static int do_decrypt_secretstream(const uint8_t *key, size_t chunk, FILE *in, FILE *out) {
+    uint8_t header[FOXTROT_SECRETSTREAM_HEADER_LEN];
+    size_t got = read_fill(in, header, FOXTROT_SECRETSTREAM_HEADER_LEN);
+    if (got == (size_t)-1) return err("reading input failed");
+    if (got < FOXTROT_SECRETSTREAM_HEADER_LEN)
+        return err("input is too short to contain a secretstream header");
+
+    foxtrot_secretstream_state state;
+    foxtrot_result ir =
+        foxtrot_secretstream_pull_init(&state, key, header, FOXTROT_SECRETSTREAM_HEADER_LEN);
+    if (ir != FOXTROT_OK) return err("input is not a valid secretstream");
+
+    int rc = 1;
+    const size_t seg_len = chunk + FOXTROT_SECRETSTREAM_A_LEN;
+    uint8_t *msg = malloc(seg_len);
+    uint8_t *pt = malloc(chunk ? chunk : 1);
+    if (!msg || !pt) {
+        err("out of memory");
+        goto done;
+    }
+
+    for (;;) {
+        size_t n = read_fill(in, msg, seg_len);
+        if (n == (size_t)-1) {
+            err("reading input failed");
+            goto done;
+        }
+        if (n == 0) {
+            /* Ran out of input before a FINAL message: truncated stream. */
+            err("secretstream is truncated (no final message)");
+            goto done;
+        }
+        uint8_t tag = 0;
+        foxtrot_result r =
+            foxtrot_secretstream_pull(&state, msg, n, NULL, 0, pt, &tag);
+        if (r != FOXTROT_OK) {
+            /* Auth failure (or a too-short message): write nothing further and fail.
+             * main removes any partial --out file. A wrong --chunk-size lands here. */
+            err("authentication failed");
+            goto done;
+        }
+        size_t pt_len = n - FOXTROT_SECRETSTREAM_A_LEN;
+        if (write_all(out, pt, pt_len) != 0) {
+            err("writing output failed");
+            goto done;
+        }
+        if (tag == FOXTROT_SECRETSTREAM_TAG_FINAL) break;
+    }
+    rc = 0;
+
+done:
+    foxtrot_secretstream_pull_wipe(&state);
+    free(msg);
+    free(pt);
+    return rc;
+}
+
 int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
@@ -296,6 +371,7 @@ int main(int argc, char **argv) {
 
     const char *key_hex = NULL, *nonce_hex = NULL, *aad_hex = NULL;
     const char *variant_name = NULL, *in_path = NULL, *out_path = NULL;
+    const char *format_name = NULL, *chunk_str = NULL;
     for (int i = 2; i < argc; i++) {
         const char *flag = argv[i];
         const char **dst = NULL;
@@ -303,11 +379,90 @@ int main(int argc, char **argv) {
         else if (strcmp(flag, "--nonce") == 0) dst = &nonce_hex;
         else if (strcmp(flag, "--aad") == 0) dst = &aad_hex;
         else if (strcmp(flag, "--variant") == 0) dst = &variant_name;
+        else if (strcmp(flag, "--format") == 0) dst = &format_name;
+        else if (strcmp(flag, "--chunk-size") == 0) dst = &chunk_str;
         else if (strcmp(flag, "--in") == 0) dst = &in_path;
         else if (strcmp(flag, "--out") == 0) dst = &out_path;
         else return err("unknown option");
         if (i + 1 >= argc) return err("option needs a value");
         *dst = argv[++i];
+    }
+
+    /* Resolve the output format. The libsodium secretstream interop path is decrypt
+     * only and uses only --key (and --chunk-size); --nonce/--variant/--aad do not
+     * apply. The default fxs1 path is unchanged. */
+    int secretstream;
+    if (format_name == NULL || strcmp(format_name, "fxs1") == 0) {
+        secretstream = 0;
+    } else if (strcmp(format_name, "secretstream") == 0) {
+        secretstream = 1;
+    } else {
+        return err("unknown --format (fxs1|secretstream)");
+    }
+
+    if (secretstream) {
+        if (encrypting)
+            return err(
+                "--format secretstream is decrypt-only (foxtrot does not produce "
+                "secretstream files)");
+        if (!key_hex) return err("--key is required");
+        size_t chunk = 4096;
+        if (chunk_str) {
+            char *end = NULL;
+            long v = strtol(chunk_str, &end, 10);
+            if (end == chunk_str || *end != '\0' || v <= 0)
+                return err("--chunk-size must be a positive integer");
+            chunk = (size_t)v;
+        }
+
+        uint8_t *key = NULL;
+        size_t key_len = 0;
+        FILE *in = NULL, *out = NULL;
+        int rc = 1;
+        if (unhex(key_hex, &key, &key_len) != 0) {
+            err("key: invalid hex");
+            goto ss_done;
+        }
+        if (key_len != 32) {
+            err("key must be 32 bytes");
+            goto ss_done;
+        }
+        (void)mlock(key, key_len);
+        in = in_path ? fopen(in_path, "rb") : stdin;
+        if (!in) {
+            err("reading input failed");
+            goto ss_done;
+        }
+        out = out_path ? fopen(out_path, "wb") : stdout;
+        if (!out) {
+            err("writing output failed");
+            goto ss_done;
+        }
+        rc = do_decrypt_secretstream(key, chunk, in, out);
+
+        if (out == stdout) {
+            if (fflush(stdout) != 0 && rc == 0) {
+                err("writing output failed");
+                rc = 1;
+            }
+        } else if (out) {
+            if (fclose(out) != 0 && rc == 0) {
+                err("writing output failed");
+                rc = 1;
+            }
+            out = NULL;
+        }
+        if (rc != 0 && out_path) remove(out_path);
+
+    ss_done:
+        if (in && in != stdin) fclose(in);
+        if (out && out != stdout) fclose(out);
+        if (key) {
+            foxtrot_wipe(key, key_len);
+            munlock(key, key_len);
+        }
+        free(key);
+        return rc;
     }
 
     foxtrot_variant variant;

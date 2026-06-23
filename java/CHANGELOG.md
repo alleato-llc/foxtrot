@@ -9,6 +9,30 @@ the Java-specific details. Format: [Keep a Changelog](https://keepachangelog.com
 
 ### Added
 
+- libsodium `crypto_secretstream_xchacha20poly1305` decrypt interop. The new
+  `SecretStream` class (`SecretStream.Pull` with `pull(message, ad)` returning a
+  `Message(plaintext, tag)`) verifies and decrypts one stored message at a time,
+  reusing the existing `ChaCha` (20-round `block`/`apply`, `hChaCha20`) and
+  `Poly1305` primitives plus `MessageDigest.isEqual` for the constant-time compare.
+  It implements only libsodium's per-message MAC framing and the rolling
+  nonce/rekey state machine; no new cryptography. The per-message MAC pads the
+  associated data up to a 16-byte boundary but pads the ciphertext by `mlen % 16`
+  (the remainder, verified against libsodium), with a `64 + mlen` length field.
+  Decrypt-only: foxtrot does not produce secretstream files.
+- The `foxtrot` CLI gains `--format <fxs1|secretstream>` (default `fxs1`) and
+  `--chunk-size <N>` (default 4096). With `--format secretstream` it decrypts a
+  libsodium secretstream: read the 24-byte header, then read fixed `chunk + A_LEN`
+  byte messages, verify-and-decrypt each, and stop at the FINAL tag. secretstream is
+  a streaming API, not a fixed file container, so the chunk size is supplied out of
+  band; a wrong `--chunk-size` fails the first message's authentication, EOF before
+  FINAL is a truncation error, and on failure it deletes any `--out` file and exits
+  1. `encrypt --format secretstream` is rejected. The FXS1 path, flags, `--version`,
+  `--help`, key wiping, and `signet` are unchanged.
+- `SecretStreamTest`: decrypts the libsodium ground-truth fixtures in
+  `tests/secretstream/` (single/empty/multi/rekey), asserts the recovered plaintext
+  and tag sequence, and checks that a tampered message, a wrong chunk size, and a
+  bad/short header are all rejected.
+
 - The `Stream` class: the FXS1 chunked streaming format (the STREAM construction over
   the existing one-shot AEAD). A 9-byte header (`"FXS1" || variant || chunkSize u32
   BE`, chunkSize 65536) then authenticated chunks; a per-file subkey via HChaCha20 so
