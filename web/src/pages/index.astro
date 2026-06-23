@@ -11,7 +11,7 @@ const tools = [
     name: "foxtrot",
     badge: "encrypt / decrypt",
     langs: "Rust · Go · C · C++ · Zig · Java · Python · Haskell · TS · browser",
-    body: "The AEAD tool: encrypt and decrypt files or stdin with ChaCha-Poly1305. Pick a variant, pass a key and nonce, with optional associated data. The command-line interface is ported to nine languages plus the in-browser demo, all reading the same framing.",
+    body: "The AEAD tool: encrypt and decrypt files or stdin with ChaCha-Poly1305 over the chunked FXS1 streaming format, so files larger than memory work both ways, on pipes, with each chunk verified before its plaintext is released. Pick a variant, pass a key and nonce, with optional associated data. Ported to nine languages plus the in-browser demo, all reading the same format.",
   },
   {
     name: "signet",
@@ -98,9 +98,9 @@ const cmpRows = [
       <p class="lead">
         The ChaCha stream cipher and the Poly1305 one-time MAC, tied together in
         the integrated RFC style, with a small honest tool stack on top: an AEAD
-        encrypt/decrypt tool and a Poly1305 MAC tool, in four variants and one
-        output framing, implemented in nine languages and verified to be
-        byte-for-byte cross-compatible.
+        encrypt/decrypt tool that streams files of any size in constant memory, and
+        a Poly1305 MAC tool, in four variants, implemented in nine languages and
+        verified byte-for-byte cross-compatible.
       </p>
       <div class="cta">
         <a class="btn primary" href={REPO}>View the source</a>
@@ -113,9 +113,8 @@ const cmpRows = [
     <div class="wrap">
       <h2>Two tools, one AEAD</h2>
       <p class="sub">
-        The project is the cipher and MAC, plus two tools that read one shared
-        output framing. Both are ported across all nine languages and run in the
-        browser demo below.
+        The project is the cipher and MAC, plus two command-line tools over them.
+        Both are ported across all nine languages and run in the browser demo below.
       </p>
       <div class="grid">
         {
