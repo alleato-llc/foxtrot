@@ -134,8 +134,9 @@ impl SecretStreamPull {
         for (n, e) in self.nonce[4..12].iter_mut().zip(expected.iter()) {
             *n ^= *e;
         }
-        let counter = u32::from_le_bytes([self.nonce[0], self.nonce[1], self.nonce[2], self.nonce[3]])
-            .wrapping_add(1);
+        let counter =
+            u32::from_le_bytes([self.nonce[0], self.nonce[1], self.nonce[2], self.nonce[3]])
+                .wrapping_add(1);
         self.nonce[0..4].copy_from_slice(&counter.to_le_bytes());
 
         // Rekey after a REKEY (or FINAL, which carries the REKEY bit) message, or if

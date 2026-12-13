@@ -185,11 +185,20 @@ fn exact_multiple_no_trailing_segment() {
 // Header decode rejects bad magic, unknown variant, short input.
 #[test]
 fn header_validation() {
-    assert_eq!(decode_header(b"XXXX\x02\x00\x01\x00\x00"), Err(Error::MalformedStream));
-    assert_eq!(decode_header(b"FXS1\xff\x00\x01\x00\x00"), Err(Error::MalformedStream));
+    assert_eq!(
+        decode_header(b"XXXX\x02\x00\x01\x00\x00"),
+        Err(Error::MalformedStream)
+    );
+    assert_eq!(
+        decode_header(b"FXS1\xff\x00\x01\x00\x00"),
+        Err(Error::MalformedStream)
+    );
     assert_eq!(decode_header(b"FXS1\x02"), Err(Error::MalformedStream));
     let ok = encode_header(Variant::XChaCha20Poly1305);
-    assert_eq!(decode_header(&ok).unwrap().variant, Variant::XChaCha20Poly1305);
+    assert_eq!(
+        decode_header(&ok).unwrap().variant,
+        Variant::XChaCha20Poly1305
+    );
 }
 
 // A variant override that disagrees with the header is rejected.
@@ -209,10 +218,18 @@ fn variant_mismatch_rejected() {
 // A segment too short to hold a tag is malformed.
 #[test]
 fn short_segment_malformed() {
-    let mut dec =
-        StreamDecryptor::new(None, &KEY, &NONCE12, &encode_header(Variant::ChaCha20Poly1305), &AAD)
-            .unwrap();
-    assert_eq!(dec.decrypt_chunk(&[0u8; 4], true), Err(Error::MalformedStream));
+    let mut dec = StreamDecryptor::new(
+        None,
+        &KEY,
+        &NONCE12,
+        &encode_header(Variant::ChaCha20Poly1305),
+        &AAD,
+    )
+    .unwrap();
+    assert_eq!(
+        dec.decrypt_chunk(&[0u8; 4], true),
+        Err(Error::MalformedStream)
+    );
 }
 
 // Wrong nonce length is a typed error, not a panic.

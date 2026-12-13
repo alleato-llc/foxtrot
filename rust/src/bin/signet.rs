@@ -93,7 +93,10 @@ fn run() -> Result<bool, String> {
         Some(h) => {
             let expected = unhex(&h)?;
             if expected.len() != TAG_LEN {
-                return Err(format!("expected tag must be {TAG_LEN} bytes, got {}", expected.len()));
+                return Err(format!(
+                    "expected tag must be {TAG_LEN} bytes, got {}",
+                    expected.len()
+                ));
             }
             Ok(ct_eq(&tag, &expected))
         }
@@ -125,7 +128,9 @@ fn unhex(s: &str) -> Result<Vec<u8>, String> {
     }
     (0..clean.len())
         .step_by(2)
-        .map(|i| u8::from_str_radix(&clean[i..i + 2], 16).map_err(|_| "invalid hex digit".to_string()))
+        .map(|i| {
+            u8::from_str_radix(&clean[i..i + 2], 16).map_err(|_| "invalid hex digit".to_string())
+        })
         .collect()
 }
 

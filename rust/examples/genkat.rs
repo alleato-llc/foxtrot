@@ -26,19 +26,25 @@ fn unhex(s: &str) -> Vec<u8> {
 
 fn main() {
     // Cipher block KAT inputs (RFC 8439 section 2.3.2 inputs, counter = 1).
-    let key: [u8; 32] = unhex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+    let key: [u8; 32] =
+        unhex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")[..]
+            .try_into()
+            .unwrap();
+    let nonce: [u8; 12] = unhex("000000090000004a00000000")[..].try_into().unwrap();
+    println!(
+        "chacha8  block  = {}",
+        hex(&chacha::block(&key, 1, &nonce, Rounds::Eight))
+    );
+    println!(
+        "chacha12 block  = {}",
+        hex(&chacha::block(&key, 1, &nonce, Rounds::Twelve))
+    );
+
+    // AEAD KAT inputs (RFC 8439 section 2.8.2 inputs).
+    let akey: [u8; 32] = unhex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
         [..]
         .try_into()
         .unwrap();
-    let nonce: [u8; 12] = unhex("000000090000004a00000000")[..].try_into().unwrap();
-    println!("chacha8  block  = {}", hex(&chacha::block(&key, 1, &nonce, Rounds::Eight)));
-    println!("chacha12 block  = {}", hex(&chacha::block(&key, 1, &nonce, Rounds::Twelve)));
-
-    // AEAD KAT inputs (RFC 8439 section 2.8.2 inputs).
-    let akey: [u8; 32] =
-        unhex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")[..]
-            .try_into()
-            .unwrap();
     let anonce = unhex("070000004041424344454647");
     let aad = unhex("50515253c0c1c2c3c4c5c6c7");
     let pt = b"Ladies and Gentlemen of the class of '99: \

@@ -130,7 +130,13 @@ pub fn hchacha20(key: &[u8; 32], nonce: &[u8; 16]) -> [u8; 32] {
 
     let mut out = [0u8; 32];
     let words = [
-        working[0], working[1], working[2], working[3], working[12], working[13], working[14],
+        working[0],
+        working[1],
+        working[2],
+        working[3],
+        working[12],
+        working[13],
+        working[14],
         working[15],
     ];
     for (i, word) in words.iter().enumerate() {

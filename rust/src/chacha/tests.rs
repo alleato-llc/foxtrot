@@ -58,7 +58,9 @@ fn hchacha20_draft_vector() {
         unhex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")[..]
             .try_into()
             .unwrap();
-    let nonce: [u8; 16] = unhex("000000090000004a0000000031415927")[..].try_into().unwrap();
+    let nonce: [u8; 16] = unhex("000000090000004a0000000031415927")[..]
+        .try_into()
+        .unwrap();
     let expected = unhex("82413b4227b27bfed30e42508a877d73a0f9e4d58a74a853c12ec41326d3ecdc");
 
     let subkey = hchacha20(&key, &nonce);
@@ -86,8 +88,16 @@ fn reduced_rounds_known_answer() {
          da4be31ac3fe2102a9ad737cf82fa3b06e68b63371c65c827299040ade1ba8a0",
     );
 
-    assert_eq!(&block(&key, 1, &nonce, Rounds::Eight)[..], &want8[..], "ChaCha8 block");
-    assert_eq!(&block(&key, 1, &nonce, Rounds::Twelve)[..], &want12[..], "ChaCha12 block");
+    assert_eq!(
+        &block(&key, 1, &nonce, Rounds::Eight)[..],
+        &want8[..],
+        "ChaCha8 block"
+    );
+    assert_eq!(
+        &block(&key, 1, &nonce, Rounds::Twelve)[..],
+        &want12[..],
+        "ChaCha12 block"
+    );
 }
 
 #[test]

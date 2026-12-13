@@ -81,7 +81,9 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
 
-    let cmd = args.first().ok_or_else(|| format!("missing command\n\n{USAGE}"))?;
+    let cmd = args
+        .first()
+        .ok_or_else(|| format!("missing command\n\n{USAGE}"))?;
     let encrypting = match cmd.as_str() {
         "encrypt" => true,
         "decrypt" => false,
@@ -152,9 +154,23 @@ fn run() -> Result<(), String> {
     };
 
     let result = if encrypting {
-        do_encrypt(variant, &key, &nonce, &aad, in_path.as_deref(), out_path.as_deref())
+        do_encrypt(
+            variant,
+            &key,
+            &nonce,
+            &aad,
+            in_path.as_deref(),
+            out_path.as_deref(),
+        )
     } else {
-        do_decrypt(variant, &key, &nonce, &aad, in_path.as_deref(), out_path.as_deref())
+        do_decrypt(
+            variant,
+            &key,
+            &nonce,
+            &aad,
+            in_path.as_deref(),
+            out_path.as_deref(),
+        )
     };
 
     // The 32-byte key buffer has served its purpose; wipe it before returning.
@@ -274,14 +290,14 @@ fn do_decrypt(
     // One-segment look-ahead: hold a segment until we know whether more bytes
     // follow. A segment is the last iff the read after it yields nothing.
     let mut current = vec![0u8; seg_len];
-    let mut cur_len = read_fill(reader.as_mut(), &mut current)
-        .map_err(|e| format!("reading input: {e}"))?;
+    let mut cur_len =
+        read_fill(reader.as_mut(), &mut current).map_err(|e| format!("reading input: {e}"))?;
 
     loop {
         // Peek at the next segment to decide if `current` is the last.
         let mut next = vec![0u8; seg_len];
-        let next_len = read_fill(reader.as_mut(), &mut next)
-            .map_err(|e| format!("reading input: {e}"))?;
+        let next_len =
+            read_fill(reader.as_mut(), &mut next).map_err(|e| format!("reading input: {e}"))?;
         let is_last = next_len == 0;
 
         match dec.decrypt_chunk(&current[..cur_len], is_last) {
@@ -403,7 +419,10 @@ fn aead_err(e: Error, variant: Variant) -> String {
         Error::Auth => "authentication failed".to_string(),
         Error::BadNonceLength => {
             let n = variant.nonce_len();
-            format!("--nonce must be {n} bytes ({} hex chars) for this variant", n * 2)
+            format!(
+                "--nonce must be {n} bytes ({} hex chars) for this variant",
+                n * 2
+            )
         }
         Error::MalformedStream => "input is not a valid FXS1 stream".to_string(),
     }
@@ -417,7 +436,9 @@ fn unhex(s: &str) -> Result<Vec<u8>, String> {
     }
     (0..clean.len())
         .step_by(2)
-        .map(|i| u8::from_str_radix(&clean[i..i + 2], 16).map_err(|_| "invalid hex digit".to_string()))
+        .map(|i| {
+            u8::from_str_radix(&clean[i..i + 2], 16).map_err(|_| "invalid hex digit".to_string())
+        })
         .collect()
 }
 

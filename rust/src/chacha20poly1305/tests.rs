@@ -121,7 +121,11 @@ fn every_variant_round_trips_and_rejects_tampering() {
     ] {
         let nonce = vec![0x44u8; variant.nonce_len()];
         let (ct, tag) = seal(variant, &key, &nonce, aad, plaintext).unwrap();
-        assert_ne!(&ct[..], &plaintext[..], "{variant:?}: ciphertext equals plaintext");
+        assert_ne!(
+            &ct[..],
+            &plaintext[..],
+            "{variant:?}: ciphertext equals plaintext"
+        );
 
         let pt = open(variant, &key, &nonce, aad, &ct, &tag).unwrap();
         assert_eq!(&pt[..], &plaintext[..], "{variant:?}: round-trip failed");
@@ -152,9 +156,15 @@ fn each_variant_keystream_differs() {
     let pt = b"distinct outputs per variant";
 
     let n12 = [0x66u8; 12];
-    let c8 = seal(Variant::ChaCha8Poly1305, &key, &n12, b"", pt).unwrap().0;
-    let c12 = seal(Variant::ChaCha12Poly1305, &key, &n12, b"", pt).unwrap().0;
-    let c20 = seal(Variant::ChaCha20Poly1305, &key, &n12, b"", pt).unwrap().0;
+    let c8 = seal(Variant::ChaCha8Poly1305, &key, &n12, b"", pt)
+        .unwrap()
+        .0;
+    let c12 = seal(Variant::ChaCha12Poly1305, &key, &n12, b"", pt)
+        .unwrap()
+        .0;
+    let c20 = seal(Variant::ChaCha20Poly1305, &key, &n12, b"", pt)
+        .unwrap()
+        .0;
     assert_ne!(c8, c12);
     assert_ne!(c12, c20);
     assert_ne!(c8, c20);
@@ -215,10 +225,16 @@ fn empty_plaintext_and_aad_round_trips() {
         assert!(ct.is_empty(), "{variant:?}: ciphertext should be empty");
         assert_eq!(tag.len(), TAG_LEN);
         let pt = open(variant, &key, &nonce, b"", &ct, &tag).unwrap();
-        assert!(pt.is_empty(), "{variant:?}: round-trip should yield empty plaintext");
+        assert!(
+            pt.is_empty(),
+            "{variant:?}: round-trip should yield empty plaintext"
+        );
         // A flipped tag byte is still rejected for an empty message.
         let mut bad = tag;
         bad[0] ^= 1;
-        assert_eq!(open(variant, &key, &nonce, b"", &ct, &bad), Err(Error::Auth));
+        assert_eq!(
+            open(variant, &key, &nonce, b"", &ct, &bad),
+            Err(Error::Auth)
+        );
     }
 }
