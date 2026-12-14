@@ -256,6 +256,19 @@ test "case 11: wrong nonce length rejected" {
     try testing.expectError(aead.Error.BadNonceLength, aead.seal(a, .xchacha20, &key, &n12, &.{}, "x"));
 }
 
+// The RFC 8439 message length limit: 2^32 - 1 blocks of 64 bytes from block 1 (one
+// more would wrap the counter). Checked at the boundary through the helper every
+// seal/open runs first, so no 256 GiB buffer is needed.
+test "message length limit" {
+    try testing.expectEqual(@as(u64, std.math.maxInt(u32)) * 64, aead.max_message_len);
+    try aead.checkLen(0);
+    if (@sizeOf(usize) >= 8) {
+        const max: usize = @intCast(aead.max_message_len);
+        try aead.checkLen(max);
+        try testing.expectError(aead.Error.MessageTooLong, aead.checkLen(max + 1));
+    }
+}
+
 // Case 12: empty plaintext with empty AAD round-trips for every variant.
 test "case 12: empty plaintext and AAD round-trips" {
     const a = testing.allocator;

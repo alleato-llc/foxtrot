@@ -1,7 +1,17 @@
 import { describe, it, expect } from "vitest";
 import * as chacha from "./chacha";
 import { mac, Poly1305 } from "./poly1305";
-import { seal, open, sealInPlace, openInPlace, nonceLen, type Variant } from "./chacha20poly1305";
+import {
+  seal,
+  open,
+  sealInPlace,
+  openInPlace,
+  nonceLen,
+  checkLen,
+  MAX_MESSAGE_LEN,
+  MessageTooLongError,
+  type Variant,
+} from "./chacha20poly1305";
 import { hexToBytes, bytesToHex, utf8, equalBytes } from "./bytes";
 
 describe("ChaCha20 (RFC 8439)", () => {
@@ -228,5 +238,16 @@ describe("every variant", () => {
     const key = new Uint8Array(32);
     expect(() => seal("chacha20", key, new Uint8Array(24), new Uint8Array(0), utf8("x"))).toThrow();
     expect(() => seal("xchacha20", key, new Uint8Array(12), new Uint8Array(0), utf8("x"))).toThrow();
+  });
+});
+
+describe("message length limit", () => {
+  it("accepts MAX_MESSAGE_LEN and rejects one byte more", () => {
+    // 2^32 - 1 blocks of 64 bytes from block 1: one more would wrap the counter.
+    // The boundary is checked on the helper, so no 256 GiB buffer is needed.
+    expect(MAX_MESSAGE_LEN).toBe((2 ** 32 - 1) * 64);
+    expect(() => checkLen(0)).not.toThrow();
+    expect(() => checkLen(MAX_MESSAGE_LEN)).not.toThrow();
+    expect(() => checkLen(MAX_MESSAGE_LEN + 1)).toThrow(MessageTooLongError);
   });
 });

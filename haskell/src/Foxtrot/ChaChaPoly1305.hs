@@ -20,6 +20,9 @@ module Foxtrot.ChaChaPoly1305
   , nonceSize
   , keySize
   , tagSize
+  , maxMessageLen
+  , messageTooLong
+  , checkLen
   , seal
   , open
   ) where
@@ -36,6 +39,28 @@ keySize = 32
 
 tagSize :: Int
 tagSize = 16
+
+-- | The longest message one 'seal' or 'open' can take, in bytes: 2^38 - 64, the
+-- RFC 8439 limit. The data is encrypted from keystream block 1 and the block
+-- counter is 32 bits, so 2^32 - 1 blocks of 64 bytes is all there is; a longer
+-- message would wrap the counter to 0 and reuse keystream, including the block
+-- the one-time Poly1305 key comes from. An 'Integer' so it means the same on a
+-- 32-bit platform, where no ByteString can reach it.
+maxMessageLen :: Integer
+maxMessageLen = 2 ^ (38 :: Int) - 64
+
+-- | The error 'seal' and 'open' return for a message longer than
+-- 'maxMessageLen' (this port's errors are strings; this one is exported so a
+-- caller can tell it apart).
+messageTooLong :: String
+messageTooLong = "message too long"
+
+-- | Refuse a message the 32-bit block counter cannot cover. Takes an 'Integer'
+-- so the boundary can be tested without allocating the message.
+checkLen :: Integer -> Either String ()
+checkLen len
+  | len > maxMessageLen = Left messageTooLong
+  | otherwise           = Right ()
 
 -- | A member of the ChaCha-Poly1305 family. The constructor order is the
 -- cross-port variant index: 0=ChaCha8, 1=ChaCha12, 2=ChaCha20, 3=XChaCha20.
@@ -95,10 +120,12 @@ computeTag otk aad ciphertext =
   in P.finalize p5
 
 -- | Encrypt and authenticate, returning @(ciphertext, tag)@ or an error if the
--- nonce length is wrong for the variant.
+-- nonce length is wrong for the variant or the plaintext is longer than
+-- 'maxMessageLen' (checked first).
 seal :: Variant -> B.ByteString -> B.ByteString -> B.ByteString -> B.ByteString
      -> Either String (B.ByteString, B.ByteString)
 seal v key nonce aad plaintext = do
+  checkLen (fromIntegral (B.length plaintext))
   (k, n, rounds) <- resolve v key nonce
   let otk        = polyKey k n rounds
       ciphertext = C.apply k 1 n rounds plaintext
@@ -106,10 +133,12 @@ seal v key nonce aad plaintext = do
   Right (ciphertext, tag)
 
 -- | Verify and decrypt, returning the plaintext or an error. The tag compare is
--- constant time; on mismatch it returns @Left@ and emits no plaintext.
+-- constant time; on mismatch it returns @Left@ and emits no plaintext. A
+-- ciphertext (excluding the tag) longer than 'maxMessageLen' is refused first.
 open :: Variant -> B.ByteString -> B.ByteString -> B.ByteString -> B.ByteString
      -> B.ByteString -> Either String B.ByteString
 open v key nonce aad ciphertext tag = do
+  checkLen (fromIntegral (B.length ciphertext))
   (k, n, rounds) <- resolve v key nonce
   let otk      = polyKey k n rounds
       expected = computeTag otk aad ciphertext

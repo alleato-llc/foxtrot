@@ -821,6 +821,28 @@ static void test_secretstream_bad_header(void) {
     check(ok, "23. secretstream bad/short header rejected");
 }
 
+/* 24. The RFC 8439 message length limit: 2^32 - 1 blocks of 64 bytes from block 1
+ * (one more would wrap the counter). Checked at the boundary through the helper every
+ * seal/open runs first, so no 256 GiB buffer is needed. */
+static void test_message_length_limit(void) {
+    int ok = FOXTROT_MAX_MESSAGE_LEN == (uint64_t)UINT32_MAX * 64;
+    ok &= foxtrot_check_message_len(0) == FOXTROT_OK;
+#if SIZE_MAX > UINT32_MAX
+    ok &= foxtrot_check_message_len((size_t)FOXTROT_MAX_MESSAGE_LEN) == FOXTROT_OK;
+    ok &= foxtrot_check_message_len((size_t)FOXTROT_MAX_MESSAGE_LEN + 1) ==
+          FOXTROT_ERR_MESSAGE_TOO_LONG;
+    /* The one-shot AEAD refuses before touching the buffer, so a NULL one is safe. */
+    uint8_t key[32] = {0}, nonce[12] = {0}, tag[16] = {0};
+    ok &= foxtrot_seal_in_place(FOXTROT_CHACHA20_POLY1305, key, nonce, 12, NULL, 0, NULL,
+                                (size_t)FOXTROT_MAX_MESSAGE_LEN + 1, tag) ==
+          FOXTROT_ERR_MESSAGE_TOO_LONG;
+    ok &= foxtrot_open(FOXTROT_CHACHA20_POLY1305, key, nonce, 12, NULL, 0, NULL,
+                       (size_t)FOXTROT_MAX_MESSAGE_LEN + 1, tag, NULL) ==
+          FOXTROT_ERR_MESSAGE_TOO_LONG;
+#endif
+    check(ok, "24. message length limit is (2^32 - 1) * 64, enforced at the boundary");
+}
+
 int main(void) {
     test_chacha20_block();
     test_chacha20_encrypt();
@@ -846,6 +868,7 @@ int main(void) {
     test_secretstream_tamper();
     test_secretstream_wrong_chunk();
     test_secretstream_bad_header();
+    test_message_length_limit();
 
     printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"crypto/cipher"
 	"encoding/hex"
+	"math"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -241,4 +243,27 @@ func mustAEADs(t *testing.T, key []byte) []cipher.AEAD {
 		t.Fatal(err)
 	}
 	return []cipher.AEAD{def, x}
+}
+
+// The RFC 8439 message length limit: 2^32 - 1 blocks of 64 bytes from block 1
+// (one more would wrap the counter). Checked at the boundary through the helper
+// every seal/open runs first, so no 256 GiB buffer is needed.
+func TestMessageLengthLimit(t *testing.T) {
+	if MaxMessageLen != uint64(math.MaxUint32)*64 {
+		t.Fatalf("MaxMessageLen = %d, want (2^32 - 1) * 64", MaxMessageLen)
+	}
+	if err := checkLen(0); err != nil {
+		t.Fatalf("checkLen(0) = %v", err)
+	}
+	if strconv.IntSize == 64 {
+		// Through a variable: a constant conversion would not compile on 32-bit.
+		limit := MaxMessageLen
+		max := int(limit)
+		if err := checkLen(max); err != nil {
+			t.Fatalf("checkLen(MaxMessageLen) = %v", err)
+		}
+		if err := checkLen(max + 1); err != ErrMessageTooLong {
+			t.Fatalf("checkLen(MaxMessageLen+1) = %v, want ErrMessageTooLong", err)
+		}
+	}
 }

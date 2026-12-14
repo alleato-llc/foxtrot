@@ -32,6 +32,9 @@ usage :: String
 usage = unlines
   [ "foxtrot - ChaCha-Poly1305 authenticated encryption (FXS1 streaming format)"
   , ""
+  , "An educational implementation that has not been audited: do not use it to"
+  , "protect real data."
+  , ""
   , "USAGE:"
   , "    foxtrot <encrypt|decrypt> --key <hex> --nonce <hex> [--variant <name>] [--aad <hex>] [--in <path>] [--out <path>]"
   , ""
@@ -248,6 +251,7 @@ mapAead variant = either (Left . tr) Right
           in "--nonce must be " ++ show n ++ " bytes (" ++ show (n * 2)
                ++ " hex chars) for this variant"
       | err == "message authentication failed" = "authentication failed"
+      | err == A.messageTooLong = "a chunk is too long for one message"
       | otherwise = err
 
 parseVariant :: String -> Either String A.Variant

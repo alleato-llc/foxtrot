@@ -14,6 +14,11 @@ size_t foxtrot_nonce_size(foxtrot_variant v) {
     return v == FOXTROT_XCHACHA20_POLY1305 ? 24 : 12;
 }
 
+foxtrot_result foxtrot_check_message_len(size_t len) {
+    /* Compare in 64 bits: on a 32-bit target size_t can never exceed the limit. */
+    return (uint64_t)len > FOXTROT_MAX_MESSAGE_LEN ? FOXTROT_ERR_MESSAGE_TOO_LONG : FOXTROT_OK;
+}
+
 static int variant_rounds(foxtrot_variant v) {
     switch (v) {
         case FOXTROT_CHACHA8_POLY1305:
@@ -88,6 +93,7 @@ foxtrot_result foxtrot_seal_in_place(foxtrot_variant v, const uint8_t key[32],
                                      const uint8_t *nonce, size_t nonce_len,
                                      const uint8_t *aad, size_t aad_len,
                                      uint8_t *buf, size_t buf_len, uint8_t tag[16]) {
+    if (foxtrot_check_message_len(buf_len) != FOXTROT_OK) return FOXTROT_ERR_MESSAGE_TOO_LONG;
     uint8_t k[32], n[12], otk[32];
     int rounds;
     if (!resolve(v, key, nonce, nonce_len, k, n, &rounds)) return FOXTROT_ERR_NONCE_SIZE;
@@ -109,6 +115,7 @@ foxtrot_result foxtrot_open_in_place(foxtrot_variant v, const uint8_t key[32],
                                      const uint8_t *aad, size_t aad_len,
                                      uint8_t *buf, size_t buf_len,
                                      const uint8_t tag[16]) {
+    if (foxtrot_check_message_len(buf_len) != FOXTROT_OK) return FOXTROT_ERR_MESSAGE_TOO_LONG;
     uint8_t k[32], n[12], otk[32], expected[16];
     int rounds;
     if (!resolve(v, key, nonce, nonce_len, k, n, &rounds)) return FOXTROT_ERR_NONCE_SIZE;
@@ -134,6 +141,9 @@ foxtrot_result foxtrot_seal(foxtrot_variant v, const uint8_t key[32],
                             const uint8_t *aad, size_t aad_len,
                             const uint8_t *plaintext, size_t plaintext_len,
                             uint8_t *out, uint8_t tag[16]) {
+    /* Check before copying, so out is untouched on error. */
+    if (foxtrot_check_message_len(plaintext_len) != FOXTROT_OK)
+        return FOXTROT_ERR_MESSAGE_TOO_LONG;
     if (out != plaintext) {
         for (size_t i = 0; i < plaintext_len; i++) out[i] = plaintext[i];
     }
@@ -146,6 +156,8 @@ foxtrot_result foxtrot_open(foxtrot_variant v, const uint8_t key[32],
                             const uint8_t *aad, size_t aad_len,
                             const uint8_t *ciphertext, size_t ciphertext_len,
                             const uint8_t tag[16], uint8_t *out) {
+    if (foxtrot_check_message_len(ciphertext_len) != FOXTROT_OK)
+        return FOXTROT_ERR_MESSAGE_TOO_LONG;
     /* Verify against the ciphertext before writing any plaintext to out. */
     uint8_t k[32], n[12], otk[32], expected[16];
     int rounds;

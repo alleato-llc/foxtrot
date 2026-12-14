@@ -8,6 +8,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+
+- `seal_in_place` / `open_in_place` (and `seal` / `open`) return the new
+  `Error::MessageTooLong` for a message over `MAX_MESSAGE_LEN` (2^38 - 64 bytes, RFC
+  8439), before deriving any key, instead of wrapping the block counter and reusing
+  keystream. The `foxtrot` and `signet` help text says the implementation is
+  educational and unaudited.
+
 ### Added
 
 - FXS1 chunked streaming format and a `foxtrot::stream` module: a STREAM

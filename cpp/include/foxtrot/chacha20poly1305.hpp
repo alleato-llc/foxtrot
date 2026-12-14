@@ -26,6 +26,13 @@ namespace foxtrot::aead {
 inline constexpr std::size_t key_size = 32;
 inline constexpr std::size_t tag_size = 16;
 
+// The longest message one seal or open can take, in bytes: 2^38 - 64, the RFC 8439
+// limit. The data is encrypted from keystream block 1 and the block counter is 32
+// bits, so 2^32 - 1 blocks of 64 bytes is all there is; a longer message would wrap
+// the counter to 0 and reuse keystream, including the block the one-time Poly1305
+// key comes from. Unreachable on a 32-bit target.
+inline constexpr std::uint64_t max_message_len = (std::uint64_t{1} << 38) - 64;
+
 // Variant selects a member of the ChaCha-Poly1305 family. The integer order is part
 // of the cross-port contract.
 enum class Variant : int {
@@ -40,14 +47,21 @@ enum class Error {
     Open,            // authentication failed (wrong key, AAD, or tampering).
     NonceSize,       // the nonce length does not match the variant.
     MalformedStream, // an FXS1 stream has a bad header or a truncated segment.
+    MessageTooLong,  // the message exceeds max_message_len (the counter would wrap).
 };
 
 // nonce_size returns the nonce length the variant expects (12, or 24 for XChaCha20).
 std::size_t nonce_size(Variant v);
 
+// check_message_len refuses a message the 32-bit block counter cannot cover:
+// Error::MessageTooLong if len exceeds max_message_len. Every seal and open runs it
+// first, before deriving a key or touching the buffer.
+std::expected<void, Error> check_message_len(std::size_t len);
+
 // seal_in_place encrypts and authenticates in place: buf holds the plaintext on
 // entry and the ciphertext on return; the tag is returned. Allocation-free. Fails
-// only if the nonce length is wrong for the variant.
+// if the nonce length is wrong for the variant, or with Error::MessageTooLong if buf
+// is longer than max_message_len; buf is unchanged on error.
 std::expected<std::array<std::uint8_t, tag_size>, Error> seal_in_place(
     Variant v, const std::array<std::uint8_t, key_size>& key,
     std::span<const std::uint8_t> nonce, std::span<const std::uint8_t> aad,
@@ -55,7 +69,8 @@ std::expected<std::array<std::uint8_t, tag_size>, Error> seal_in_place(
 
 // open_in_place verifies and decrypts in place: buf holds the ciphertext on entry
 // and, on success, the plaintext on return. Returns Error::Open (leaving buf
-// unchanged) if the tag does not match. Allocation-free.
+// unchanged) if the tag does not match, and Error::MessageTooLong if buf is longer
+// than max_message_len. Allocation-free.
 std::expected<void, Error> open_in_place(
     Variant v, const std::array<std::uint8_t, key_size>& key,
     std::span<const std::uint8_t> nonce, std::span<const std::uint8_t> aad,

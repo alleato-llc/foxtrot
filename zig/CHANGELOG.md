@@ -9,6 +9,17 @@ the Zig-specific details. Format: [Keep a Changelog](https://keepachangelog.com/
 
 ### Added
 
+- The RFC 8439 per-message limit: `max_message_len` (2^38 - 64 bytes, that is
+  (2^32 - 1) * 64) and a new `error.MessageTooLong` in the AEAD error set. Every
+  one-shot seal and open (allocating and in-place) checks the message length
+  (excluding the tag) first, through the new `checkLen`, before deriving a key or
+  touching (or copying) the buffer, because a longer message would wrap the 32-bit
+  block counter and reuse keystream, including the block the one-time Poly1305 key
+  comes from. The comparison is in `u64`, so it is correct on 32-bit targets. Tested
+  at the boundary; the CLI reports it as "a chunk is too long for one message". The
+  `foxtrot` and `signet` help text now opens with a note that the implementation is
+  educational and unaudited.
+
 - Decrypt-only interop with libsodium's `crypto_secretstream_xchacha20poly1305`
   (`src/secretstream.zig`): a `Pull` struct with `init(key, header)`, `pull(allocator,
   message, ad)` returning the plaintext plus the message tag byte, and `deinit`

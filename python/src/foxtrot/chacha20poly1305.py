@@ -23,6 +23,13 @@ from . import chacha, poly1305
 KEY_SIZE = 32
 TAG_SIZE = 16
 
+# The longest message one seal or open can take, in bytes: 2^38 - 64, the RFC 8439
+# limit. The data is encrypted from keystream block 1 and the block counter is 32
+# bits, so 2^32 - 1 blocks of 64 bytes is all there is; a longer message would wrap
+# the counter to 0 and reuse keystream, including the block the one-time Poly1305
+# key comes from.
+MAX_MESSAGE_LEN = (1 << 38) - 64
+
 
 class Variant(IntEnum):
     """Selects a member of the ChaCha-Poly1305 family. The integer values are the
@@ -58,6 +65,19 @@ class AuthError(Exception):
 
 class NonceSizeError(Exception):
     """Raised when the nonce length does not match the variant."""
+
+
+class MessageTooLongError(Exception):
+    """Raised when a message is longer than MAX_MESSAGE_LEN, so the 32-bit block
+    counter would wrap and reuse keystream."""
+
+
+def _check_len(length: int) -> None:
+    """Refuse a message the 32-bit block counter cannot cover."""
+    if length > MAX_MESSAGE_LEN:
+        raise MessageTooLongError(
+            f"message too long: {length} bytes, the limit is {MAX_MESSAGE_LEN}"
+        )
 
 
 def _wipe(buf: bytearray) -> None:
@@ -118,7 +138,9 @@ def seal_in_place(
 ) -> bytes:
     """Encrypt and authenticate in place: buf holds the plaintext on entry and the
     ciphertext on return; the 16-byte tag is returned. Raises NonceSizeError if the
-    nonce length is wrong for the variant."""
+    nonce length is wrong for the variant, or MessageTooLongError if buf is longer
+    than MAX_MESSAGE_LEN; buf is unchanged on error."""
+    _check_len(len(buf))
     _check_key(key)
     k, n, rounds = _resolve(variant, key, nonce)
     otk = _poly_key(k, n, rounds)
@@ -141,7 +163,9 @@ def open_in_place(
 ) -> None:
     """Verify and decrypt in place: buf holds the ciphertext on entry and, on
     success, the plaintext on return. Raises AuthError (leaving buf unchanged) if
-    the tag does not match."""
+    the tag does not match, and MessageTooLongError if buf is longer than
+    MAX_MESSAGE_LEN."""
+    _check_len(len(buf))
     _check_key(key)
     k, n, rounds = _resolve(variant, key, nonce)
     otk = _poly_key(k, n, rounds)

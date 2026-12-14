@@ -5,7 +5,9 @@ vs allocating agreement."""
 import unittest
 
 from foxtrot import (
+    MAX_MESSAGE_LEN,
     AuthError,
+    MessageTooLongError,
     NonceSizeError,
     Variant,
     open,
@@ -13,6 +15,7 @@ from foxtrot import (
     seal,
     seal_in_place,
 )
+from foxtrot.chacha20poly1305 import _check_len
 
 
 def unhex(s: str) -> bytes:
@@ -156,6 +159,15 @@ class TestAEAD(unittest.TestCase):
 
             open_in_place(v, key, nonce, aad, buf, tag_ip)
             self.assertEqual(bytes(buf), pt, f"variant {v}")
+
+    def test_message_length_limit(self):
+        # 2^32 - 1 blocks of 64 bytes from block 1: one more would wrap the counter.
+        # The boundary is checked on the helper, so no 256 GiB buffer is needed.
+        self.assertEqual(MAX_MESSAGE_LEN, (2**32 - 1) * 64)
+        _check_len(0)
+        _check_len(MAX_MESSAGE_LEN)
+        with self.assertRaises(MessageTooLongError):
+            _check_len(MAX_MESSAGE_LEN + 1)
 
 
 if __name__ == "__main__":

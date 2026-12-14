@@ -20,6 +20,13 @@ const poly1305 = @import("poly1305.zig");
 pub const key_size = 32;
 pub const tag_size = 16;
 
+/// The longest message one seal or open can take, in bytes: 2^38 - 64, the RFC
+/// 8439 limit. The data is encrypted from keystream block 1 and the block counter
+/// is 32 bits, so 2^32 - 1 blocks of 64 bytes is all there is; a longer message
+/// would wrap the counter to 0 and reuse keystream, including the block the
+/// one-time Poly1305 key comes from. Unreachable on a 32-bit target.
+pub const max_message_len: u64 = (1 << 38) - 64;
+
 /// Variant selects a member of the ChaCha-Poly1305 family. The order is part of
 /// the cross-port contract: 0=ChaCha8, 1=ChaCha12, 2=ChaCha20, 3=XChaCha20.
 pub const Variant = enum(u8) {
@@ -53,7 +60,17 @@ pub const Error = error{
     AuthFailed,
     /// The nonce length does not match the variant.
     BadNonceLength,
+    /// The message is longer than `max_message_len`, so the 32-bit block counter
+    /// would wrap and reuse keystream.
+    MessageTooLong,
 };
+
+/// checkLen refuses a message the 32-bit block counter cannot cover. Every seal
+/// and open runs it first, before deriving a key or touching the buffer. The
+/// comparison is in 64 bits, so it is correct (and never true) on a 32-bit target.
+pub fn checkLen(len: usize) Error!void {
+    if (@as(u64, len) > max_message_len) return Error.MessageTooLong;
+}
 
 const Resolved = struct {
     key: [32]u8,
@@ -107,8 +124,10 @@ fn computeTag(otk: *const [32]u8, aad: []const u8, ciphertext: []const u8) [16]u
 
 /// sealInPlace encrypts and authenticates in place: buf holds the plaintext on
 /// entry and the ciphertext on return; the tag is returned. Allocation-free.
-/// Errors only if the nonce length is wrong for the variant.
+/// Errors if the nonce length is wrong for the variant, or with MessageTooLong if
+/// buf is longer than `max_message_len`; buf is unchanged on error.
 pub fn sealInPlace(v: Variant, key: *const [32]u8, nonce: []const u8, aad: []const u8, buf: []u8) Error![16]u8 {
+    try checkLen(buf.len);
     var r = try resolve(v, key, nonce);
     // Zero transient derived key material (defense in depth). For XChaCha20, r.key
     // is the HChaCha20 subkey, not a copy of the caller's key; wiping it does not
@@ -125,8 +144,10 @@ pub fn sealInPlace(v: Variant, key: *const [32]u8, nonce: []const u8, aad: []con
 
 /// openInPlace verifies and decrypts in place: buf holds the ciphertext on entry
 /// and, on success, the plaintext on return. Returns AuthFailed (leaving buf
-/// unchanged) if the tag does not match. Allocation-free.
+/// unchanged) if the tag does not match, and MessageTooLong if buf is longer than
+/// `max_message_len`. Allocation-free.
 pub fn openInPlace(v: Variant, key: *const [32]u8, nonce: []const u8, aad: []const u8, buf: []u8, tag: []const u8) Error!void {
+    try checkLen(buf.len);
     var r = try resolve(v, key, nonce);
     // Zero transient derived key material (defense in depth). For XChaCha20, r.key
     // is the HChaCha20 subkey, not a copy of the caller's key. r.nonce holds the
@@ -153,6 +174,8 @@ pub const SealResult = struct {
 
 /// seal encrypts and authenticates, returning an allocated ciphertext and the tag.
 pub fn seal(allocator: std.mem.Allocator, v: Variant, key: *const [32]u8, nonce: []const u8, aad: []const u8, plaintext: []const u8) !SealResult {
+    // Check before copying, so an oversized message is never duplicated.
+    try checkLen(plaintext.len);
     const buf = try allocator.dupe(u8, plaintext);
     errdefer allocator.free(buf);
     const tag = try sealInPlace(v, key, nonce, aad, buf);
@@ -161,6 +184,7 @@ pub fn seal(allocator: std.mem.Allocator, v: Variant, key: *const [32]u8, nonce:
 
 /// open verifies and decrypts, returning an allocated plaintext or an error.
 pub fn open(allocator: std.mem.Allocator, v: Variant, key: *const [32]u8, nonce: []const u8, aad: []const u8, ciphertext: []const u8, tag: []const u8) ![]u8 {
+    try checkLen(ciphertext.len);
     const buf = try allocator.dupe(u8, ciphertext);
     errdefer allocator.free(buf);
     try openInPlace(v, key, nonce, aad, buf, tag);

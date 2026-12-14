@@ -14,6 +14,17 @@ import { equalBytes } from "./bytes";
 
 export const TAG_LEN = 16;
 
+/**
+ * The longest message one seal or open can take, in bytes: 2^38 - 64, the RFC
+ * 8439 limit. The data is encrypted from keystream block 1 and the block counter
+ * is 32 bits, so 2^32 - 1 blocks of 64 bytes is all there is; a longer message
+ * would wrap the counter to 0 and reuse keystream, including the block the
+ * one-time Poly1305 key comes from. A JS typed array cannot be this long, so the
+ * check is unreachable here; it is kept for parity with the other ports. The
+ * value is exact as a number (it is below 2^53).
+ */
+export const MAX_MESSAGE_LEN = 2 ** 38 - 64;
+
 /** Which member of the ChaCha-Poly1305 family to use. */
 export type Variant = "chacha8" | "chacha12" | "chacha20" | "xchacha20";
 
@@ -44,6 +55,22 @@ export class NonceLengthError extends Error {
     super(`chacha20poly1305: nonce must be ${expected} bytes, got ${got}`);
     this.name = "NonceLengthError";
   }
+}
+
+/** The message is longer than MAX_MESSAGE_LEN, so the block counter would wrap. */
+export class MessageTooLongError extends Error {
+  constructor(len: number) {
+    super(`chacha20poly1305: message too long: ${len} bytes, the limit is ${MAX_MESSAGE_LEN}`);
+    this.name = "MessageTooLongError";
+  }
+}
+
+/**
+ * Refuse a message the 32-bit block counter cannot cover. Exported so the
+ * boundary can be tested without allocating the buffer.
+ */
+export function checkLen(len: number): void {
+  if (len > MAX_MESSAGE_LEN) throw new MessageTooLongError(len);
 }
 
 interface Resolved {
@@ -84,7 +111,10 @@ function computeTag(otk: Uint8Array, aad: Uint8Array, ciphertext: Uint8Array): U
   return p.finalize();
 }
 
-/** Encrypt and authenticate in place; returns the 16-byte tag. */
+/**
+ * Encrypt and authenticate in place; returns the 16-byte tag. Throws
+ * MessageTooLongError if buf is longer than MAX_MESSAGE_LEN (buf unchanged).
+ */
 export function sealInPlace(
   variant: Variant,
   key: Uint8Array,
@@ -92,13 +122,17 @@ export function sealInPlace(
   aad: Uint8Array,
   buf: Uint8Array,
 ): Uint8Array {
+  checkLen(buf.length);
   const r = resolve(variant, key, nonce);
   const otk = polyKey(r.key, r.nonce, r.rounds);
   chacha.apply(r.key, 1, r.nonce, r.rounds, buf);
   return computeTag(otk, aad, buf);
 }
 
-/** Verify and decrypt in place; throws AuthError on authentication failure. */
+/**
+ * Verify and decrypt in place; throws AuthError on authentication failure, and
+ * MessageTooLongError if buf is longer than MAX_MESSAGE_LEN.
+ */
 export function openInPlace(
   variant: Variant,
   key: Uint8Array,
@@ -107,6 +141,7 @@ export function openInPlace(
   buf: Uint8Array,
   tag: Uint8Array,
 ): void {
+  checkLen(buf.length);
   const r = resolve(variant, key, nonce);
   const otk = polyKey(r.key, r.nonce, r.rounds);
   const expected = computeTag(otk, aad, buf);
@@ -122,6 +157,7 @@ export function seal(
   aad: Uint8Array,
   plaintext: Uint8Array,
 ): [Uint8Array, Uint8Array] {
+  checkLen(plaintext.length);
   const buf = plaintext.slice();
   const tag = sealInPlace(variant, key, nonce, aad, buf);
   return [buf, tag];
@@ -136,6 +172,7 @@ export function open(
   ciphertext: Uint8Array,
   tag: Uint8Array,
 ): Uint8Array {
+  checkLen(ciphertext.length);
   const buf = ciphertext.slice();
   openInPlace(variant, key, nonce, aad, buf, tag);
   return buf;

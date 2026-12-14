@@ -10,6 +10,11 @@ records the Python-specific details. Format:
 
 ### Added
 
+- `MAX_MESSAGE_LEN` (2^38 - 64 bytes, the RFC 8439 per-message limit) and
+  `MessageTooLongError`: `seal`, `open`, `seal_in_place`, and `open_in_place` now
+  refuse a longer message before deriving any key, since the 32-bit block counter
+  would wrap and reuse keystream. Both CLIs' `--help` now opens with a note that
+  the implementation is educational and unaudited.
 - `foxtrot.secretstream`: decrypt-only interop with libsodium's
   `crypto_secretstream_xchacha20poly1305`. A `SecretStreamPull(key, header)` class
   with `pull(message, ad=b"") -> (plaintext, tag)` reuses the existing HChaCha20,

@@ -71,6 +71,28 @@ var ErrOpen = errors.New("chacha20poly1305: message authentication failed")
 // ErrNonceSize is returned when the nonce length does not match the variant.
 var ErrNonceSize = errors.New("chacha20poly1305: incorrect nonce length for variant")
 
+// MaxMessageLen is the longest message one seal or open can take, in bytes:
+// 2^38 - 64, the RFC 8439 limit. The data is encrypted from keystream block 1
+// and the block counter is 32 bits, so 2^32 - 1 blocks of 64 bytes is all there
+// is; a longer message would wrap the counter to 0 and reuse keystream,
+// including the block the one-time Poly1305 key comes from. Unreachable on a
+// 32-bit target.
+const MaxMessageLen uint64 = 1<<38 - 64
+
+// ErrMessageTooLong is returned when a message is longer than MaxMessageLen, so
+// the 32-bit block counter would wrap and reuse keystream.
+var ErrMessageTooLong = errors.New("chacha20poly1305: message too long")
+
+// checkLen refuses a message the 32-bit block counter cannot cover. Every seal
+// and open runs it first, before deriving a key or touching the buffer. The
+// comparison is in uint64, so it is correct on a 32-bit target.
+func checkLen(n int) error {
+	if uint64(n) > MaxMessageLen {
+		return ErrMessageTooLong
+	}
+	return nil
+}
+
 // resolve maps a variant and caller nonce to the inner (key, 12-byte nonce,
 // rounds) actually fed to ChaCha. For XChaCha20 it runs the HChaCha20 derivation.
 func resolve(v Variant, key *[32]byte, nonce []byte) (innerKey [32]byte, innerNonce [12]byte, rounds chacha.Rounds, err error) {
@@ -116,8 +138,12 @@ func computeTag(otk *[32]byte, aad, ciphertext []byte) [16]byte {
 
 // SealInPlace encrypts and authenticates in place: buf holds the plaintext on
 // entry and the ciphertext on return; the tag is returned. Allocation-free.
-// Errors only if the nonce length is wrong for the variant.
+// Errors if the nonce length is wrong for the variant, or with ErrMessageTooLong
+// if buf is longer than MaxMessageLen; buf is unchanged on error.
 func SealInPlace(v Variant, key *[32]byte, nonce, aad, buf []byte) ([16]byte, error) {
+	if err := checkLen(len(buf)); err != nil {
+		return [16]byte{}, err
+	}
 	k, n, rounds, err := resolve(v, key, nonce)
 	if err != nil {
 		return [16]byte{}, err
@@ -135,8 +161,12 @@ func SealInPlace(v Variant, key *[32]byte, nonce, aad, buf []byte) ([16]byte, er
 
 // OpenInPlace verifies and decrypts in place: buf holds the ciphertext on entry
 // and, on success, the plaintext on return. Returns ErrOpen (leaving buf
-// unchanged) if the tag does not match. Allocation-free.
+// unchanged) if the tag does not match, and ErrMessageTooLong if buf is longer
+// than MaxMessageLen. Allocation-free.
 func OpenInPlace(v Variant, key *[32]byte, nonce, aad, buf, tag []byte) error {
+	if err := checkLen(len(buf)); err != nil {
+		return err
+	}
 	k, n, rounds, err := resolve(v, key, nonce)
 	if err != nil {
 		return err
@@ -157,6 +187,10 @@ func OpenInPlace(v Variant, key *[32]byte, nonce, aad, buf, tag []byte) error {
 
 // Seal encrypts and authenticates, returning the ciphertext and tag.
 func Seal(v Variant, key *[32]byte, nonce, aad, plaintext []byte) (ciphertext []byte, tag [16]byte, err error) {
+	// Check before copying, so an oversized message is never duplicated.
+	if err := checkLen(len(plaintext)); err != nil {
+		return nil, [16]byte{}, err
+	}
 	buf := append([]byte(nil), plaintext...)
 	tag, err = SealInPlace(v, key, nonce, aad, buf)
 	if err != nil {
@@ -167,6 +201,9 @@ func Seal(v Variant, key *[32]byte, nonce, aad, plaintext []byte) (ciphertext []
 
 // Open verifies and decrypts, returning the plaintext or an error.
 func Open(v Variant, key *[32]byte, nonce, aad, ciphertext, tag []byte) ([]byte, error) {
+	if err := checkLen(len(ciphertext)); err != nil {
+		return nil, err
+	}
 	buf := append([]byte(nil), ciphertext...)
 	if err := OpenInPlace(v, key, nonce, aad, buf, tag); err != nil {
 		return nil, err
@@ -199,7 +236,13 @@ func NewVariant(variant Variant, key []byte) (cipher.AEAD, error) {
 func (a *aead) NonceSize() int { return a.variant.NonceSize() }
 func (a *aead) Overhead() int  { return TagSize }
 
+// Seal panics on a plaintext longer than MaxMessageLen, as
+// golang.org/x/crypto/chacha20poly1305 does: cipher.AEAD's Seal cannot return
+// an error, and sealing it would reuse keystream.
 func (a *aead) Seal(dst, nonce, plaintext, additionalData []byte) []byte {
+	if checkLen(len(plaintext)) != nil {
+		panic("chacha20poly1305: plaintext too large")
+	}
 	ct, tag, err := Seal(a.variant, &a.key, nonce, additionalData, plaintext)
 	if err != nil {
 		panic("chacha20poly1305: " + err.Error())
@@ -214,6 +257,9 @@ func (a *aead) Open(dst, nonce, ciphertext, additionalData []byte) ([]byte, erro
 	}
 	ct := ciphertext[:len(ciphertext)-TagSize]
 	tag := ciphertext[len(ciphertext)-TagSize:]
+	if err := checkLen(len(ct)); err != nil {
+		return nil, err
+	}
 	pt, err := Open(a.variant, &a.key, nonce, additionalData, ct, tag)
 	if err != nil {
 		return nil, err

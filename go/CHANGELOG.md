@@ -9,6 +9,19 @@ Go-specific details. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 
 ### Added
 
+- The RFC 8439 per-message limit: `MaxMessageLen` (2^38 - 64 bytes, that is
+  (2^32 - 1) * 64) and a new `ErrMessageTooLong`. `Seal`/`Open`/`SealInPlace`/
+  `OpenInPlace` check the message length (excluding the tag) first, before deriving a
+  key or touching (or copying) the buffer, because a longer message would wrap the
+  32-bit block counter and reuse keystream, including the block the one-time Poly1305
+  key comes from. The comparison is in `uint64`, so it is correct on 32-bit targets.
+  The `cipher.AEAD` `Open` returns `ErrMessageTooLong`; its `Seal`, which cannot
+  return an error, panics with "chacha20poly1305: plaintext too large", as
+  `golang.org/x/crypto/chacha20poly1305` does. Tested at the boundary; the CLI
+  reports it as "a chunk is too long for one message". The `foxtrot` and `signet`
+  help text now opens with a note that the implementation is educational and
+  unaudited.
+
 - Decrypt-only interop with libsodium's `crypto_secretstream_xchacha20poly1305`:
   a new `secretstream` package with `NewPull(key, header)` and `(*Pull).Pull(message,
   ad) (plaintext, tag, err)`, the `HeaderLen`/`ALen` constants and the

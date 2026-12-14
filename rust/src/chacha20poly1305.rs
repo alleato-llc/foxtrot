@@ -34,6 +34,13 @@ use crate::zeroize::wipe;
 /// Length of the authentication tag.
 pub const TAG_LEN: usize = 16;
 
+/// The longest message one seal or open can take, in bytes: 2^38 - 64, the
+/// RFC 8439 limit. The data is encrypted from keystream block 1 and the block
+/// counter is 32 bits, so 2^32 - 1 blocks of 64 bytes is all there is; a longer
+/// message would wrap the counter to 0 and reuse keystream, including the block
+/// the one-time Poly1305 key comes from. Unreachable on a 32-bit target.
+pub const MAX_MESSAGE_LEN: u64 = (1 << 38) - 64;
+
 /// Which member of the ChaCha-Poly1305 family to use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Variant {
@@ -77,6 +84,18 @@ pub enum Error {
     /// truncated), a segment too short to hold a tag, or more chunks than the
     /// 11-byte counter can address. Used only by the [`crate::stream`] layer.
     MalformedStream,
+    /// The message is longer than [`MAX_MESSAGE_LEN`], so the 32-bit block
+    /// counter would wrap and reuse keystream.
+    MessageTooLong,
+}
+
+/// Refuse a message the 32-bit block counter cannot cover.
+fn check_len(len: usize) -> Result<(), Error> {
+    if len as u64 > MAX_MESSAGE_LEN {
+        Err(Error::MessageTooLong)
+    } else {
+        Ok(())
+    }
 }
 
 /// Resolve a variant and caller nonce into the inner `(key, 12-byte nonce,
@@ -137,7 +156,8 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 
 /// Encrypt and authenticate in place: `buf` holds the plaintext on entry and the
 /// ciphertext on return; the 16-byte tag is returned. Allocation-free. Errors
-/// only if the nonce length is wrong for the variant.
+/// if the nonce length is wrong for the variant, or if `buf` is longer than
+/// [`MAX_MESSAGE_LEN`]; `buf` is unchanged on error.
 pub fn seal_in_place(
     variant: Variant,
     key: &[u8; 32],
@@ -145,6 +165,7 @@ pub fn seal_in_place(
     aad: &[u8],
     buf: &mut [u8],
 ) -> Result<[u8; TAG_LEN], Error> {
+    check_len(buf.len())?;
     let (mut k, n, rounds) = resolve(variant, key, nonce).ok_or(Error::BadNonceLength)?;
     let mut otk = poly_key(&k, &n, rounds);
     chacha::apply(&k, 1, &n, rounds, buf);
@@ -159,7 +180,8 @@ pub fn seal_in_place(
 
 /// Verify and decrypt in place: `buf` holds the ciphertext on entry and, on
 /// success, the plaintext on return. Returns [`Error::Auth`] (and leaves `buf`
-/// unchanged) if the tag does not match. Allocation-free.
+/// unchanged) if the tag does not match, and [`Error::MessageTooLong`] if `buf`
+/// is longer than [`MAX_MESSAGE_LEN`]. Allocation-free.
 pub fn open_in_place(
     variant: Variant,
     key: &[u8; 32],
@@ -168,6 +190,7 @@ pub fn open_in_place(
     buf: &mut [u8],
     tag: &[u8],
 ) -> Result<(), Error> {
+    check_len(buf.len())?;
     let (mut k, n, rounds) = resolve(variant, key, nonce).ok_or(Error::BadNonceLength)?;
     let mut otk = poly_key(&k, &n, rounds);
     let expected = compute_tag(&otk, aad, buf);

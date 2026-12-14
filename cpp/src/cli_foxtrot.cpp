@@ -33,6 +33,9 @@ constexpr const char* kVersion = "0.1.0";
 constexpr const char* kUsage =
     "foxtrot - ChaCha-Poly1305 authenticated encryption (FXS1 streaming format)\n"
     "\n"
+    "An educational implementation that has not been audited: do not use it to\n"
+    "protect real data.\n"
+    "\n"
     "USAGE:\n"
     "    foxtrot <encrypt|decrypt> --key <hex> --nonce <hex> [--variant <name>] "
     "[--aad <hex>] [--in <path>] [--out <path>]\n"
@@ -134,6 +137,7 @@ std::string aead_error(foxtrot::aead::Error e, foxtrot::aead::Variant v) {
                std::to_string(n * 2) + " hex chars) for this variant";
     }
     if (e == Error::MalformedStream) return "input is not a valid FXS1 stream";
+    if (e == Error::MessageTooLong) return "a chunk is too long for one message";
     return "authentication failed";
 }
 

@@ -20,6 +20,7 @@ pub const sealInPlace = chacha20poly1305.sealInPlace;
 pub const openInPlace = chacha20poly1305.openInPlace;
 pub const key_size = chacha20poly1305.key_size;
 pub const tag_size = chacha20poly1305.tag_size;
+pub const max_message_len = chacha20poly1305.max_message_len;
 
 test {
     @import("std").testing.refAllDecls(@This());

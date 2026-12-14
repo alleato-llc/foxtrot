@@ -28,6 +28,9 @@ const seg_len: usize = chunk_size + foxtrot.tag_size;
 const usage =
     \\foxtrot - ChaCha-Poly1305 authenticated encryption (FXS1 streaming format)
     \\
+    \\An educational implementation that has not been audited: do not use it to
+    \\protect real data.
+    \\
     \\USAGE:
     \\    foxtrot <encrypt|decrypt> --key <hex> --nonce <hex> [--variant <name>] [--aad <hex>] [--in <path>] [--out <path>]
     \\
@@ -512,6 +515,7 @@ fn handleErr(e: anyerror, variant: foxtrot.Variant) noreturn {
         },
         stream.Error.AuthFailed => fail("authentication failed", .{}),
         stream.Error.MalformedStream => fail("input is not a valid FXS1 stream", .{}),
+        foxtrot.Error.MessageTooLong => fail("a chunk is too long for one message", .{}),
         error.OutOfMemory => fail("out of memory", .{}),
         else => fail("{s}", .{@errorName(e)}),
     }

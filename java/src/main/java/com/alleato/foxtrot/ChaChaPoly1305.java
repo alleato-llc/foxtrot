@@ -25,6 +25,16 @@ public final class ChaChaPoly1305 {
     public static final int KEY_SIZE = 32;
     public static final int TAG_SIZE = 16;
 
+    /**
+     * The longest message one seal or open can take, in bytes: 2^38 - 64, the RFC
+     * 8439 limit. The data is encrypted from keystream block 1 and the block
+     * counter is 32 bits, so 2^32 - 1 blocks of 64 bytes is all there is; a longer
+     * message would wrap the counter to 0 and reuse keystream, including the block
+     * the one-time Poly1305 key comes from. Unreachable in Java, whose arrays stop
+     * near 2^31 bytes, but checked for parity with the other ports.
+     */
+    public static final long MAX_MESSAGE_LEN = (1L << 38) - 64;
+
     private ChaChaPoly1305() {
     }
 
@@ -54,6 +64,17 @@ public final class ChaChaPoly1305 {
 
         int rounds() {
             return rounds;
+        }
+    }
+
+    /**
+     * Refuses a message the 32-bit block counter cannot cover. Takes a long so the
+     * boundary can be tested without a 256 GiB array.
+     */
+    static void checkLen(long len) {
+        if (len > MAX_MESSAGE_LEN) {
+            throw new MessageTooLongException("message too long: " + len
+                + " bytes, the limit is " + MAX_MESSAGE_LEN);
         }
     }
 
@@ -118,9 +139,12 @@ public final class ChaChaPoly1305 {
     /**
      * Encrypts and authenticates in place: {@code buf} holds the plaintext on
      * entry and the ciphertext on return; the 16-byte tag is returned.
-     * Allocation-light. Throws on a wrong nonce or key length.
+     * Allocation-light. Throws on a wrong nonce or key length, or {@link
+     * MessageTooLongException} if {@code buf} is longer than {@link
+     * #MAX_MESSAGE_LEN}; {@code buf} is unchanged on error.
      */
     public static byte[] sealInPlace(Variant variant, byte[] key, byte[] nonce, byte[] aad, byte[] buf) {
+        checkLen(buf.length);
         Inner in = resolve(variant, key, nonce);
         byte[] otk = polyKey(in);
         try {
@@ -140,10 +164,12 @@ public final class ChaChaPoly1305 {
      * Verifies and decrypts in place: {@code buf} holds the ciphertext on entry
      * and, on success, the plaintext on return. Throws {@link
      * AuthenticationException} (leaving {@code buf} unchanged) if the tag does
-     * not match.
+     * not match, and {@link MessageTooLongException} if {@code buf} is longer
+     * than {@link #MAX_MESSAGE_LEN}.
      */
     public static void openInPlace(Variant variant, byte[] key, byte[] nonce, byte[] aad, byte[] buf, byte[] tag)
             throws AuthenticationException {
+        checkLen(buf.length);
         Inner in = resolve(variant, key, nonce);
         byte[] otk = polyKey(in);
         try {
@@ -164,6 +190,7 @@ public final class ChaChaPoly1305 {
 
     /** Encrypts and authenticates, returning ciphertext followed by the tag. */
     public static byte[] seal(Variant variant, byte[] key, byte[] nonce, byte[] aad, byte[] plaintext) {
+        checkLen(plaintext.length);
         byte[] buf = plaintext.clone();
         byte[] tag = sealInPlace(variant, key, nonce, aad, buf);
         byte[] out = new byte[buf.length + TAG_SIZE];
@@ -182,6 +209,7 @@ public final class ChaChaPoly1305 {
             throw new AuthenticationException("input is too short to contain a tag");
         }
         int ctLen = ciphertextAndTag.length - TAG_SIZE;
+        checkLen(ctLen);
         byte[] buf = new byte[ctLen];
         System.arraycopy(ciphertextAndTag, 0, buf, 0, ctLen);
         byte[] tag = new byte[TAG_SIZE];

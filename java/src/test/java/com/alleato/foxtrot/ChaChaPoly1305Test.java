@@ -209,4 +209,15 @@ class ChaChaPoly1305Test {
         byte[] pt = unhex("666f7874726f742063726f73732d706f727420766563746f72");
         assertEquals("83cd6bfd223adbc282d0066c8cc53223", TestUtil.hex(Poly1305.mac(key, pt)));
     }
+
+    // 2^32 - 1 blocks of 64 bytes from block 1: one more would wrap the counter.
+    // The boundary is checked on the helper, so no 256 GiB array is needed.
+    @Test
+    void messageLengthLimit() {
+        assertEquals(0xFFFFFFFFL * 64, ChaChaPoly1305.MAX_MESSAGE_LEN);
+        ChaChaPoly1305.checkLen(0);
+        ChaChaPoly1305.checkLen(ChaChaPoly1305.MAX_MESSAGE_LEN);
+        assertThrows(MessageTooLongException.class,
+            () -> ChaChaPoly1305.checkLen(ChaChaPoly1305.MAX_MESSAGE_LEN + 1));
+    }
 }

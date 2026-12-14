@@ -17,6 +17,16 @@ and in every port's changelog. Add the bullet under Added / Changed / Fixed / Re
 
 ## [Unreleased]
 
+### Security
+
+- **A per-message length limit, across all nine ports.** The one-shot seal and open
+  refuse a message longer than RFC 8439's 2^38 - 64 bytes (`MAX_MESSAGE_LEN`) with a new
+  "message too long" error, before deriving any key. Past it the 32-bit block counter
+  would wrap to 0 and reuse keystream, including the block the one-time Poly1305 key
+  comes from. The CLIs were never affected (FXS1 seals 64 KiB chunks); a library
+  caller sealing one buffer that large was. Every CLI's help now says the
+  implementation is educational and unaudited.
+
 ### Added
 
 - **libsodium secretstream decrypt interop** (a coordinated cross-port feature; see each

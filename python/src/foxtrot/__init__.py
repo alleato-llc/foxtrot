@@ -14,8 +14,10 @@ from __future__ import annotations
 from . import chacha, poly1305
 from .chacha20poly1305 import (
     KEY_SIZE,
+    MAX_MESSAGE_LEN,
     TAG_SIZE,
     AuthError,
+    MessageTooLongError,
     NonceSizeError,
     Variant,
     open,
@@ -30,8 +32,10 @@ __all__ = [
     "Variant",
     "AuthError",
     "NonceSizeError",
+    "MessageTooLongError",
     "KEY_SIZE",
     "TAG_SIZE",
+    "MAX_MESSAGE_LEN",
     "seal",
     "open",
     "seal_in_place",

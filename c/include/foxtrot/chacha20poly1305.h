@@ -19,6 +19,13 @@
 #define FOXTROT_KEY_SIZE 32
 #define FOXTROT_TAG_SIZE 16
 
+/* The longest message one seal or open can take, in bytes: 2^38 - 64, the RFC 8439
+ * limit. The data is encrypted from keystream block 1 and the block counter is 32
+ * bits, so 2^32 - 1 blocks of 64 bytes is all there is; a longer message would wrap
+ * the counter to 0 and reuse keystream, including the block the one-time Poly1305 key
+ * comes from. Unreachable on a 32-bit target. */
+#define FOXTROT_MAX_MESSAGE_LEN ((uint64_t)274877906880u) /* (2^32 - 1) * 64 */
+
 /* Variant selects a member of the ChaCha-Poly1305 family. The index order is part of
  * the cross-port contract. */
 typedef enum {
@@ -33,15 +40,23 @@ typedef enum {
     FOXTROT_OK = 0,
     FOXTROT_ERR_NONCE_SIZE = -1,   /* nonce length does not match the variant */
     FOXTROT_ERR_AUTH = -2,         /* authentication failed (wrong key, AAD, or tampering) */
-    FOXTROT_ERR_MALFORMED = -3     /* malformed FXS1 stream (bad header, variant, or segment) */
+    FOXTROT_ERR_MALFORMED = -3,    /* malformed FXS1 stream (bad header, variant, or segment) */
+    FOXTROT_ERR_MESSAGE_TOO_LONG = -4 /* message longer than FOXTROT_MAX_MESSAGE_LEN */
 } foxtrot_result;
 
 /* The nonce length the variant expects: 12, or 24 for XChaCha20. */
 size_t foxtrot_nonce_size(foxtrot_variant v);
 
+/* Refuse a message the 32-bit block counter cannot cover: FOXTROT_OK if len is at
+ * most FOXTROT_MAX_MESSAGE_LEN, otherwise FOXTROT_ERR_MESSAGE_TOO_LONG. Every seal and
+ * open runs this first, before touching any key or buffer. */
+foxtrot_result foxtrot_check_message_len(size_t len);
+
 /* Encrypt and authenticate in place: buf holds the plaintext on entry and the
  * ciphertext on return; the 16-byte tag is written to tag. Allocation-free. Returns
- * FOXTROT_OK, or FOXTROT_ERR_NONCE_SIZE if the nonce length is wrong for the variant. */
+ * FOXTROT_OK, FOXTROT_ERR_NONCE_SIZE if the nonce length is wrong for the variant, or
+ * FOXTROT_ERR_MESSAGE_TOO_LONG if buf_len exceeds FOXTROT_MAX_MESSAGE_LEN (buf is
+ * unchanged on error). */
 foxtrot_result foxtrot_seal_in_place(foxtrot_variant v, const uint8_t key[32],
                                      const uint8_t *nonce, size_t nonce_len,
                                      const uint8_t *aad, size_t aad_len,
@@ -50,7 +65,8 @@ foxtrot_result foxtrot_seal_in_place(foxtrot_variant v, const uint8_t key[32],
 
 /* Verify and decrypt in place: buf holds the ciphertext on entry and, on success, the
  * plaintext on return. Returns FOXTROT_ERR_AUTH (leaving buf unchanged) if the tag does
- * not match, or FOXTROT_ERR_NONCE_SIZE for a wrong nonce length. Tag comparison is
+ * not match, FOXTROT_ERR_NONCE_SIZE for a wrong nonce length, or
+ * FOXTROT_ERR_MESSAGE_TOO_LONG if buf_len exceeds FOXTROT_MAX_MESSAGE_LEN. Tag comparison is
  * constant-time. Allocation-free. */
 foxtrot_result foxtrot_open_in_place(foxtrot_variant v, const uint8_t key[32],
                                      const uint8_t *nonce, size_t nonce_len,

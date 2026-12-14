@@ -9,6 +9,16 @@ C-specific details. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
 
 ### Added
 
+- The RFC 8439 per-message limit: `FOXTROT_MAX_MESSAGE_LEN` (2^38 - 64 bytes, that
+  is (2^32 - 1) * 64) and a new `FOXTROT_ERR_MESSAGE_TOO_LONG` result code. Every
+  one-shot seal and open (`foxtrot_seal`/`foxtrot_open` and the `_in_place` forms)
+  checks the message length (excluding the tag) first, through the new
+  `foxtrot_check_message_len`, before deriving a key or touching the buffer, because
+  a longer message would wrap the 32-bit block counter and reuse keystream, including
+  the block the one-time Poly1305 key comes from. The comparison is 64-bit, so it is
+  correct on 32-bit targets. Tested at the boundary. The `foxtrot` and `signet` help
+  text now opens with a note that the implementation is educational and unaudited.
+
 - libsodium secretstream decrypt interop (`foxtrot/secretstream.h`,
   `src/secretstream.c`): a decrypt-only ("pull") implementation of
   `crypto_secretstream_xchacha20poly1305`. It adds no new cryptography, reusing the

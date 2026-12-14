@@ -23,6 +23,9 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const USAGE: &str = "\
 foxtrot - ChaCha-Poly1305 authenticated encryption (FXS1 streaming format)
 
+An educational implementation that has not been audited: do not use it to
+protect real data.
+
 USAGE:
     foxtrot <encrypt|decrypt> --key <hex> --nonce <hex> [--variant <name>] [--aad <hex>] [--in <path>] [--out <path>]
 
@@ -385,6 +388,7 @@ fn ss_err(e: Error) -> String {
         Error::Auth => "authentication failed".to_string(),
         Error::MalformedStream => "input is not a valid secretstream".to_string(),
         Error::BadNonceLength => "invalid secretstream header".to_string(),
+        Error::MessageTooLong => "a secretstream message is too long".to_string(),
     }
 }
 
@@ -425,6 +429,7 @@ fn aead_err(e: Error, variant: Variant) -> String {
             )
         }
         Error::MalformedStream => "input is not a valid FXS1 stream".to_string(),
+        Error::MessageTooLong => "a chunk is too long for one message".to_string(),
     }
 }
 

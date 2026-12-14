@@ -31,7 +31,10 @@ site setup (same stack, same theme-toggle pattern) so the two stay consistent.
   does NOT depend on the sibling `ts/` package: the whole AEAD is in the WASM core,
   and the demo calls `seal` / `open` / `poly1305_mac` directly. Do not reimplement
   cipher logic here; it lives in `../rust`. When the cipher or the output framing
-  changes, rebuild `src/wasm/` or the demo drifts from the CLIs.
+  changes, rebuild `src/wasm/` or the demo drifts from the CLIs. The script
+  remaps the home directory and the repo root in panic locations
+  (`--remap-path-prefix`), so the published WASM names no one's machine; check
+  `strings src/wasm/foxtrot_wasm_bg.wasm | grep /Users` is empty before committing.
 
 ## Conventions
 

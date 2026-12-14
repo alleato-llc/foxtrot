@@ -37,6 +37,9 @@ public final class Foxtrot {
     private static final String USAGE = """
         foxtrot - ChaCha-Poly1305 authenticated encryption (FXS1 streaming format)
 
+        An educational implementation that has not been audited: do not use it to
+        protect real data.
+
         USAGE:
             foxtrot <encrypt|decrypt> --key <hex> --nonce <hex> [--variant <name>] [--aad <hex>] [--in <path>] [--out <path>]
 

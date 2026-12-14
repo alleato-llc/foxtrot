@@ -103,10 +103,19 @@ std::size_t nonce_size(Variant v) {
     return v == Variant::XChaCha20Poly1305 ? 24 : 12;
 }
 
+std::expected<void, Error> check_message_len(std::size_t len) {
+    // Compare in 64 bits: on a 32-bit target size_t can never exceed the limit.
+    if (static_cast<std::uint64_t>(len) > max_message_len) {
+        return std::unexpected(Error::MessageTooLong);
+    }
+    return {};
+}
+
 std::expected<std::array<std::uint8_t, tag_size>, Error> seal_in_place(
     Variant v, const std::array<std::uint8_t, key_size>& key,
     std::span<const std::uint8_t> nonce, std::span<const std::uint8_t> aad,
     std::span<std::uint8_t> buf) {
+    if (auto ok = check_message_len(buf.size()); !ok) return std::unexpected(ok.error());
     auto r = resolve(v, key, nonce);
     if (!r) return std::unexpected(r.error());
     std::array<std::uint8_t, 32> otk = poly_key(r->key, r->nonce, r->rounds);
@@ -124,6 +133,7 @@ std::expected<void, Error> open_in_place(
     Variant v, const std::array<std::uint8_t, key_size>& key,
     std::span<const std::uint8_t> nonce, std::span<const std::uint8_t> aad,
     std::span<std::uint8_t> buf, std::span<const std::uint8_t> tag) {
+    if (auto ok = check_message_len(buf.size()); !ok) return std::unexpected(ok.error());
     auto r = resolve(v, key, nonce);
     if (!r) return std::unexpected(r.error());
     std::array<std::uint8_t, 32> otk = poly_key(r->key, r->nonce, r->rounds);
@@ -147,6 +157,10 @@ std::expected<std::pair<std::vector<std::uint8_t>, std::array<std::uint8_t, tag_
 seal(Variant v, const std::array<std::uint8_t, key_size>& key,
      std::span<const std::uint8_t> nonce, std::span<const std::uint8_t> aad,
      std::span<const std::uint8_t> plaintext) {
+    // Check before copying, so an oversized message is never duplicated.
+    if (auto ok = check_message_len(plaintext.size()); !ok) {
+        return std::unexpected(ok.error());
+    }
     std::vector<std::uint8_t> buf(plaintext.begin(), plaintext.end());
     auto tag = seal_in_place(v, key, nonce, aad, std::span<std::uint8_t>(buf));
     if (!tag) return std::unexpected(tag.error());
@@ -157,6 +171,9 @@ std::expected<std::vector<std::uint8_t>, Error> open(
     Variant v, const std::array<std::uint8_t, key_size>& key,
     std::span<const std::uint8_t> nonce, std::span<const std::uint8_t> aad,
     std::span<const std::uint8_t> ciphertext, std::span<const std::uint8_t> tag) {
+    if (auto ok = check_message_len(ciphertext.size()); !ok) {
+        return std::unexpected(ok.error());
+    }
     std::vector<std::uint8_t> buf(ciphertext.begin(), ciphertext.end());
     auto res = open_in_place(v, key, nonce, aad, std::span<std::uint8_t>(buf), tag);
     if (!res) return std::unexpected(res.error());

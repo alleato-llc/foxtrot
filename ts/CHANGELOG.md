@@ -25,6 +25,13 @@ is the master table.
 
 ### Added
 
+- `MAX_MESSAGE_LEN` (2^38 - 64 bytes, the RFC 8439 per-message limit),
+  `MessageTooLongError`, and the `checkLen` helper: `seal`, `open`, `sealInPlace`,
+  and `openInPlace` refuse a longer message before deriving any key, since the
+  32-bit block counter would wrap and reuse keystream. A JS typed array cannot
+  reach that length, so the check is for parity with the other ports. Both CLIs'
+  `--help` now opens with a note that the implementation is educational and
+  unaudited.
 - Decrypt-only interop with libsodium's `crypto_secretstream_xchacha20poly1305`
   (`src/secretstream.ts`): a `SecretStreamPull` class (`new (key, header)`,
   `pull(message, ad)` returning `{ plaintext, tag }`) plus the `HEADER_LEN`/`A_LEN`/

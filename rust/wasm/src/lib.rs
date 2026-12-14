@@ -31,6 +31,7 @@ fn aead_err(e: Error) -> JsError {
         Error::Auth => "authentication failed: wrong key, nonce, or AAD, or the data was tampered",
         Error::BadNonceLength => "wrong nonce length for the variant (12 bytes, or 24 for XChaCha20)",
         Error::MalformedStream => "malformed FXS1 stream (bad header or truncated)",
+        Error::MessageTooLong => "message too long (the limit is 2^38 - 64 bytes)",
     })
 }
 

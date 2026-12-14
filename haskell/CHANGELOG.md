@@ -9,6 +9,13 @@ file records the Haskell-specific details. Format:
 
 ### Added
 
+- `maxMessageLen` (2^38 - 64 bytes, the RFC 8439 per-message limit), the
+  `messageTooLong` error string, and the `checkLen` helper in
+  `Foxtrot.ChaChaPoly1305`: `seal` and `open` return `Left messageTooLong` for a
+  longer message before deriving any key, since the 32-bit block counter would
+  wrap and reuse keystream. The `foxtrot` CLI reports it as "a chunk is too long
+  for one message". Both CLIs' `--help` now opens with a note that the
+  implementation is educational and unaudited.
 - Decrypt-only interop with libsodium's `crypto_secretstream_xchacha20poly1305`
   (`Foxtrot.SecretStream`): a pure pull state (`initPull`, `pull`) that reuses the
   existing ChaCha20 keystream, HChaCha20, and Poly1305. It adds no new

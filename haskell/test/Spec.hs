@@ -190,6 +190,15 @@ runTests check = do
   check "13. seal is deterministic"
     (A.seal A.ChaCha20Poly1305 ak an aad apt == A.seal A.ChaCha20Poly1305 ak an aad apt)
 
+  -- 13b-e. Message length limit: 2^32 - 1 blocks of 64 bytes from block 1; one
+  -- more would wrap the counter. Checked on the helper, so no 256 GiB buffer.
+  check "13b. maxMessageLen == (2^32 - 1) * 64"
+    (A.maxMessageLen == (2 ^ (32 :: Int) - 1) * 64)
+  check "13c. empty message accepted" (A.checkLen 0 == Right ())
+  check "13d. maxMessageLen accepted" (A.checkLen A.maxMessageLen == Right ())
+  check "13e. maxMessageLen + 1 rejected"
+    (A.checkLen (A.maxMessageLen + 1) == Left A.messageTooLong)
+
   -- 14. FXS1 streaming (pure chunk helpers, mirroring the IO driver's framing).
   let sk = h "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
       sAad = h "f0f1f2f3"

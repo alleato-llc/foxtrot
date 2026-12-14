@@ -30,6 +30,9 @@
 static const char *USAGE =
     "foxtrot - ChaCha-Poly1305 authenticated encryption (FXS1 streaming format)\n"
     "\n"
+    "An educational implementation that has not been audited: do not use it to\n"
+    "protect real data.\n"
+    "\n"
     "USAGE:\n"
     "    foxtrot <encrypt|decrypt> --key <hex> --nonce <hex> [--variant <name>] [--aad <hex>] [--in <path>] [--out <path>]\n"
     "\n"

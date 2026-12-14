@@ -7,6 +7,11 @@ demo). Cross-cutting changes live in the [Core CHANGELOG](../CHANGELOG.md);
 
 ## [Unreleased]
 
+### Changed
+
+- The vendored WASM is rebuilt for the core's new per-message length limit, and
+  `npm run build:wasm` remaps local paths so the WASM carries none.
+
 ### Added
 
 - A note in the implementations section that every port can decrypt libsodium

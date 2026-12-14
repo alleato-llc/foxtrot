@@ -9,6 +9,13 @@ the Java-specific details. Format: [Keep a Changelog](https://keepachangelog.com
 
 ### Added
 
+- `ChaChaPoly1305.MAX_MESSAGE_LEN` (2^38 - 64 bytes, the RFC 8439 per-message
+  limit) and an unchecked `MessageTooLongException`: `seal`, `open`,
+  `sealInPlace`, and `openInPlace` refuse a longer message before deriving any key,
+  since the 32-bit block counter would wrap and reuse keystream. A Java array
+  cannot reach that length, so the check is for parity with the other ports. Both
+  CLIs' `--help` now opens with a note that the implementation is educational and
+  unaudited.
 - libsodium `crypto_secretstream_xchacha20poly1305` decrypt interop. The new
   `SecretStream` class (`SecretStream.Pull` with `pull(message, ad)` returning a
   `Message(plaintext, tag)`) verifies and decrypts one stored message at a time,

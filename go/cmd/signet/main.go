@@ -25,6 +25,9 @@ const tagSize = 16
 
 const usage = `signet - Poly1305 one-time MAC (RFC 8439)
 
+An educational implementation that has not been audited: do not use it to
+protect real data.
+
 USAGE:
     signet --key <hex> [--in <path>] [--verify <hex>]
 

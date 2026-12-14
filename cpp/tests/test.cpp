@@ -729,6 +729,22 @@ void test_secretstream() {
 
 }  // namespace
 
+// The RFC 8439 message length limit: 2^32 - 1 blocks of 64 bytes from block 1 (one
+// more would wrap the counter). Checked at the boundary through the helper every
+// seal/open runs first, so no 256 GiB buffer is needed.
+void test_message_length_limit() {
+    check(aead::max_message_len == std::uint64_t{0xffffffff} * 64,
+          "max_message_len is (2^32 - 1) * 64");
+    check(aead::check_message_len(0).has_value(), "empty message within the limit");
+    if constexpr (sizeof(std::size_t) > 4) {
+        constexpr auto max = static_cast<std::size_t>(aead::max_message_len);
+        check(aead::check_message_len(max).has_value(), "max_message_len accepted");
+        auto r = aead::check_message_len(max + 1);
+        check(!r.has_value() && r.error() == aead::Error::MessageTooLong,
+              "max_message_len + 1 rejected as MessageTooLong");
+    }
+}
+
 int main() {
     test_chacha20_block();
     test_chacha20_encryption();
@@ -753,6 +769,7 @@ int main() {
     test_stream_header_validation();
     test_stream_fixtures();
     test_secretstream();
+    test_message_length_limit();
 
     std::cout << "passed: " << g_passed << ", failed: " << g_failed << "\n";
     return g_failed == 0 ? 0 : 1;

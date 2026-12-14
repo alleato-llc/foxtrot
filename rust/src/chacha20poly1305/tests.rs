@@ -238,3 +238,18 @@ fn empty_plaintext_and_aad_round_trips() {
         );
     }
 }
+
+#[test]
+fn message_length_limit() {
+    // 2^32 - 1 blocks of 64 bytes from block 1: one more would wrap the counter.
+    assert_eq!(MAX_MESSAGE_LEN, (u32::MAX as u64) * 64);
+    assert_eq!(check_len(0), Ok(()));
+    #[cfg(target_pointer_width = "64")]
+    {
+        assert_eq!(check_len(MAX_MESSAGE_LEN as usize), Ok(()));
+        assert_eq!(
+            check_len(MAX_MESSAGE_LEN as usize + 1),
+            Err(Error::MessageTooLong)
+        );
+    }
+}
